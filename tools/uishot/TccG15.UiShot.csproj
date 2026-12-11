@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <!-- WPF 的绑定/XmlLanguage 需要真实文化信息,不能用 invariant 全球化 -->
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <RootNamespace>TccG15.UiShot</RootNamespace>
+    <AssemblyName>TccG15.UiShot</AssemblyName>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\TccG15.Ui\TccG15.Ui.csproj" />
+  </ItemGroup>
+
+</Project>

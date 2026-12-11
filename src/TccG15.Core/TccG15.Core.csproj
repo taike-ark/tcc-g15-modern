@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>TccG15.Core</RootNamespace>
+    <AssemblyName>TccG15.Core</AssemblyName>
+  </PropertyGroup>
+
+</Project>

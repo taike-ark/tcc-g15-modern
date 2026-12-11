@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <RootNamespace>TccG15.AppHost</RootNamespace>
+    <AssemblyName>TccG15</AssemblyName>
+    <UseWPF>true</UseWPF>
+    <!-- WPF 的绑定/XmlLanguage 需要真实文化信息,不能用 invariant 全球化 -->
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <!-- 托盘图标用 in-box 的 WinForms NotifyIcon(零 NuGet,DPI 正确);菜单仍由它渲染系统样式。 -->
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <SatelliteResourceLanguages>zh-Hans;en</SatelliteResourceLanguages>
+    <!-- 按监视器感知 DPI:200% 缩放下不模糊、不裁切(docs/05 B12)。WPF 与 WinForms 共用此设置。 -->
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\TccG15.Core\TccG15.Core.csproj" />
+    <ProjectReference Include="..\TccG15.Hardware\TccG15.Hardware.csproj" />
+    <ProjectReference Include="..\TccG15.App\TccG15.App.csproj" />
+    <ProjectReference Include="..\TccG15.Ui\TccG15.Ui.csproj" />
+  </ItemGroup>
+
+</Project>

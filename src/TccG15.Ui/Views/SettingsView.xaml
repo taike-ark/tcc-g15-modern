@@ -1,0 +1,190 @@
+<UserControl x:Class="TccG15.Ui.Views.SettingsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:TccG15.Ui.Controls"
+             Focusable="True"
+             TextOptions.TextFormattingMode="Ideal">
+
+    <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="pack://application:,,,/TccG15.Ui;component/Themes/SharedResources.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </UserControl.Resources>
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel>
+            <!-- 权限提示 -->
+            <controls:GlassSurface Style="{StaticResource GlassCard}" Margin="0,0,0,16">
+                <Grid>
+                    <StackPanel>
+                        <TextBlock Text="运行权限" Style="{StaticResource Text.H2}" />
+                        <TextBlock Text="{Binding PrivilegeText}" Style="{StaticResource Text.Caption}" Margin="0,6,0,0"
+                                   TextWrapping="Wrap" />
+                    </StackPanel>
+                    <Button Content="以管理员身份重启" Style="{StaticResource GhostButton}"
+                            HorizontalAlignment="Right" VerticalAlignment="Center" x:Name="ElevateButton"
+                            Click="ElevateButton_Click"
+                            Visibility="{Binding IsAdministrator, Converter={StaticResource BoolToVisibility}, ConverterParameter=Inverse}" />
+                </Grid>
+            </controls:GlassSurface>
+
+            <!-- 安全 -->
+            <controls:GlassSurface Style="{StaticResource GlassCard}" Margin="0,0,0,16">
+                <StackPanel>
+                    <TextBlock Text="失效保护" Style="{StaticResource Text.H2}" />
+                    <TextBlock Text="这是唯一「救命」的功能:温度失控时强制切 G 模式。曲线与自定义占空比都不能绕过它。"
+                               Style="{StaticResource Text.Caption}" Margin="0,6,0,14" TextWrapping="Wrap" />
+
+                    <CheckBox Content="启用失效保护" Style="{StaticResource ToggleSwitch}"
+                              IsChecked="{Binding FailSafeEnabled}" Foreground="{DynamicResource TextPrimary}" />
+
+                    <Grid Margin="0,16,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                            <TextBlock Text="{Binding CpuThresholdText, StringFormat=CPU 阈值 {0}}" Style="{StaticResource Text.Body}" />
+                            <Slider Style="{StaticResource ThinSlider}" Minimum="60" Maximum="100"
+                                    SmallChange="1" LargeChange="5" IsSnapToTickEnabled="True" TickFrequency="1"
+                                    Value="{Binding CpuThreshold}" Margin="0,6,0,0" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1">
+                            <TextBlock Text="{Binding GpuThresholdText, StringFormat=GPU 阈值 {0}}" Style="{StaticResource Text.Body}" />
+                            <Slider Style="{StaticResource ThinSlider}" Minimum="60" Maximum="95"
+                                    SmallChange="1" LargeChange="5" IsSnapToTickEnabled="True" TickFrequency="1"
+                                    Value="{Binding GpuThreshold}" Margin="0,6,0,0" />
+                        </StackPanel>
+                    </Grid>
+
+                    <TextBlock Text="持续时长" Style="{StaticResource Text.Body}" Margin="0,18,0,8" />
+                    <StackPanel Orientation="Horizontal">
+                        <RadioButton Content="5 秒" GroupName="TriggerDelay" Style="{StaticResource ChipButton}"
+                                     IsChecked="{Binding TriggerDelaySeconds, Mode=OneWay, Converter={StaticResource StringEquals}, ConverterParameter=5}"
+                                     Click="TriggerDelay_Click" Tag="5" />
+                        <RadioButton Content="8 秒(默认)" GroupName="TriggerDelay" Style="{StaticResource ChipButton}"
+                                     IsChecked="{Binding TriggerDelaySeconds, Mode=OneWay, Converter={StaticResource StringEquals}, ConverterParameter=8}"
+                                     Click="TriggerDelay_Click" Tag="8" />
+                        <RadioButton Content="15 秒" GroupName="TriggerDelay" Style="{StaticResource ChipButton}"
+                                     IsChecked="{Binding TriggerDelaySeconds, Mode=OneWay, Converter={StaticResource StringEquals}, ConverterParameter=15}"
+                                     Click="TriggerDelay_Click" Tag="15" />
+                    </StackPanel>
+
+                    <TextBlock Text="复位延迟" Style="{StaticResource Text.Body}" Margin="0,16,0,8" />
+                    <StackPanel Orientation="Horizontal">
+                        <RadioButton Content="30 秒" GroupName="ResetDelay" Style="{StaticResource ChipButton}"
+                                     IsChecked="{Binding ResetDelaySeconds, Mode=OneWay, Converter={StaticResource StringEquals}, ConverterParameter=30}"
+                                     Click="ResetDelay_Click" Tag="30" />
+                        <RadioButton Content="60 秒(默认)" GroupName="ResetDelay" Style="{StaticResource ChipButton}"
+                                     IsChecked="{Binding ResetDelaySeconds, Mode=OneWay, Converter={StaticResource StringEquals}, ConverterParameter=60}"
+                                     Click="ResetDelay_Click" Tag="60" />
+                        <RadioButton Content="120 秒" GroupName="ResetDelay" Style="{StaticResource ChipButton}"
+                                     IsChecked="{Binding ResetDelaySeconds, Mode=OneWay, Converter={StaticResource StringEquals}, ConverterParameter=120}"
+                                     Click="ResetDelay_Click" Tag="120" />
+                    </StackPanel>
+
+                    <TextBlock Text="{Binding DelayText}" Style="{StaticResource Text.Caption}" Margin="0,10,0,0" />
+
+                    <CheckBox Content="传感器连续读取失败也触发(旧版行为)" Style="{StaticResource ToggleSwitch}"
+                              IsChecked="{Binding TripOnSensorFailure}" Margin="0,16,0,0"
+                              Foreground="{DynamicResource TextPrimary}" />
+                    <CheckBox Content="触发/复位时弹通知" Style="{StaticResource ToggleSwitch}"
+                              IsChecked="{Binding NotifyOnFailSafe}" Margin="0,10,0,0"
+                              Foreground="{DynamicResource TextPrimary}" />
+                </StackPanel>
+            </controls:GlassSurface>
+
+            <!-- 外观与行为 -->
+            <controls:GlassSurface Style="{StaticResource GlassCard}" Margin="0,0,0,16">
+                <StackPanel>
+                    <TextBlock Text="外观" Style="{StaticResource Text.H2}" />
+                    <TextBlock Text="主题切换即时生效,不需要重启。" Style="{StaticResource Text.Caption}" Margin="0,6,0,10" />
+                    <StackPanel Orientation="Horizontal">
+                        <RadioButton Content="跟随系统" GroupName="Theme" Style="{StaticResource ChipButton}"
+                                     IsChecked="{Binding Theme, Mode=OneWay, Converter={StaticResource EnumToBool}, ConverterParameter=System}"
+                                     Click="Theme_Click" Tag="System" />
+                        <RadioButton Content="浅色" GroupName="Theme" Style="{StaticResource ChipButton}"
+                                     IsChecked="{Binding Theme, Mode=OneWay, Converter={StaticResource EnumToBool}, ConverterParameter=Light}"
+                                     Click="Theme_Click" Tag="Light" />
+                        <RadioButton Content="深色" GroupName="Theme" Style="{StaticResource ChipButton}"
+                                     IsChecked="{Binding Theme, Mode=OneWay, Converter={StaticResource EnumToBool}, ConverterParameter=Dark}"
+                                     Click="Theme_Click" Tag="Dark" />
+                    </StackPanel>
+
+                    <CheckBox Content="关闭窗口时最小化到托盘(而不是退出)" Style="{StaticResource ToggleSwitch}"
+                              IsChecked="{Binding MinimizeOnClose}" Margin="0,16,0,0"
+                              Foreground="{DynamicResource TextPrimary}" />
+                </StackPanel>
+            </controls:GlassSurface>
+
+            <!-- 采样与风扇 -->
+            <controls:GlassSurface Style="{StaticResource GlassCard}" Margin="0,0,0,16">
+                <StackPanel>
+                    <TextBlock Text="采样" Style="{StaticResource Text.H2}" />
+                    <TextBlock Text="{Binding SamplePeriodText}" Style="{StaticResource Text.Caption}" Margin="0,6,0,10" />
+                    <StackPanel Orientation="Horizontal">
+                        <RadioButton Content="500 ms" GroupName="Period" Style="{StaticResource ChipButton}"
+                                     IsChecked="{Binding SamplePeriodMs, Mode=OneWay, Converter={StaticResource StringEquals}, ConverterParameter=500}"
+                                     Click="Period_Click" Tag="500" />
+                        <RadioButton Content="1000 ms(默认)" GroupName="Period" Style="{StaticResource ChipButton}"
+                                     IsChecked="{Binding SamplePeriodMs, Mode=OneWay, Converter={StaticResource StringEquals}, ConverterParameter=1000}"
+                                     Click="Period_Click" Tag="1000" />
+                        <RadioButton Content="2000 ms" GroupName="Period" Style="{StaticResource ChipButton}"
+                                     IsChecked="{Binding SamplePeriodMs, Mode=OneWay, Converter={StaticResource StringEquals}, ConverterParameter=2000}"
+                                     Click="Period_Click" Tag="2000" />
+                    </StackPanel>
+
+                    <CheckBox Content="启用风扇曲线(关闭则使用固定占空比,行为与旧版一致)" Style="{StaticResource ToggleSwitch}"
+                              IsChecked="{Binding CurveEnabled}" Margin="0,16,0,0"
+                              Foreground="{DynamicResource TextPrimary}" />
+                </StackPanel>
+            </controls:GlassSurface>
+
+            <!-- 快捷键 / 自启 / 文件 -->
+            <controls:GlassSurface Style="{StaticResource GlassCard}" Margin="0,0,0,16">
+                <StackPanel>
+                    <TextBlock Text="快捷键" Style="{StaticResource Text.H2}" />
+                    <TextBlock Text="默认 F17(旧版语义):在「均衡 ↔ G 模式」之间切换。录制时按 Esc 取消。"
+                               Style="{StaticResource Text.Caption}" Margin="0,6,0,10" TextWrapping="Wrap" />
+                    <StackPanel Orientation="Horizontal">
+                        <Border Style="{StaticResource CardInset}" Padding="12,7" MinWidth="120">
+                            <TextBlock Text="{Binding HotkeyPrompt}" Style="{StaticResource Text.Body}" />
+                        </Border>
+                        <Button x:Name="RecordHotkeyButton" Content="录制" Style="{StaticResource GhostButton}"
+                                Margin="10,0,0,0" Click="RecordHotkeyButton_Click" />
+                        <Button Content="取消" Style="{StaticResource LinkButton}" Margin="10,0,0,0"
+                                Click="CancelHotkeyButton_Click" />
+                    </StackPanel>
+
+                    <TextBlock Text="启动与文件" Style="{StaticResource Text.H2}" Margin="0,20,0,0" />
+                    <CheckBox Content="开机自动启动(任务计划 TCC-G15-Modern,最高权限)" Style="{StaticResource ToggleSwitch}"
+                              IsChecked="{Binding Autostart}" Margin="0,10,0,0"
+                              Foreground="{DynamicResource TextPrimary}" />
+
+                    <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
+                        <Button Content="导出配置" Style="{StaticResource GhostButton}" Click="ExportSettings_Click" />
+                        <Button Content="导入配置" Style="{StaticResource GhostButton}" Margin="10,0,0,0"
+                                Click="ImportSettings_Click" />
+                        <Button Content="打开日志目录" Style="{StaticResource GhostButton}" Margin="10,0,0,0"
+                                Command="{Binding OpenLogCommand}" />
+                    </StackPanel>
+
+                    <TextBlock Text="{Binding Status}" Style="{StaticResource Text.Caption}"
+                               Foreground="{DynamicResource Accent}" Margin="0,14,0,0" TextWrapping="Wrap" />
+                    <TextBlock Text="{Binding SettingsPathText, StringFormat=配置文件:{0}}" Style="{StaticResource Text.Caption}"
+                               Margin="0,10,0,0" TextWrapping="Wrap" />
+                    <TextBlock Text="{Binding LogPathText, StringFormat=日志:{0}}" Style="{StaticResource Text.Caption}"
+                               Margin="0,4,0,0" TextWrapping="Wrap" />
+                </StackPanel>
+            </controls:GlassSurface>
+
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button Content="还原" Style="{StaticResource GhostButton}" Command="{Binding RevertCommand}" />
+                <Button Content="保存设置" Style="{StaticResource PrimaryButton}" Margin="10,0,0,0"
+                        Command="{Binding SaveCommand}" />
+            </StackPanel>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

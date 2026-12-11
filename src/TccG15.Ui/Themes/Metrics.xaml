@@ -1,0 +1,161 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:anim="clr-namespace:TccG15.Ui.Animation">
+
+    <!-- 间距 / 圆角 / 字号阶梯(docs/03 §2.3) -->
+    <sys:Double x:Key="Size.TitleBar" xmlns:sys="clr-namespace:System;assembly=System.Runtime">48</sys:Double>
+    <sys:Double x:Key="Size.Sidebar" xmlns:sys="clr-namespace:System;assembly=System.Runtime">220</sys:Double>
+    <sys:Double x:Key="Size.PadContent" xmlns:sys="clr-namespace:System;assembly=System.Runtime">28</sys:Double>
+    <sys:Double x:Key="Size.GapCard" xmlns:sys="clr-namespace:System;assembly=System.Runtime">16</sys:Double>
+    <sys:Double x:Key="Size.PadCard" xmlns:sys="clr-namespace:System;assembly=System.Runtime">20</sys:Double>
+
+    <CornerRadius x:Key="Radius.Card">16</CornerRadius>
+    <CornerRadius x:Key="Radius.Inset">12</CornerRadius>
+    <CornerRadius x:Key="Radius.Control">10</CornerRadius>
+    <CornerRadius x:Key="Radius.Small">8</CornerRadius>
+    <CornerRadius x:Key="Radius.Pill">999</CornerRadius>
+
+    <sys:Double x:Key="Font.H1" xmlns:sys="clr-namespace:System;assembly=System.Runtime">20</sys:Double>
+    <sys:Double x:Key="Font.H2" xmlns:sys="clr-namespace:System;assembly=System.Runtime">14</sys:Double>
+    <sys:Double x:Key="Font.Body" xmlns:sys="clr-namespace:System;assembly=System.Runtime">13</sys:Double>
+    <sys:Double x:Key="Font.Caption" xmlns:sys="clr-namespace:System;assembly=System.Runtime">11.5</sys:Double>
+    <sys:Double x:Key="Font.Metric" xmlns:sys="clr-namespace:System;assembly=System.Runtime">44</sys:Double>
+
+    <FontFamily x:Key="Font.Display">Segoe UI Variable Display, Segoe UI</FontFamily>
+    <FontFamily x:Key="Font.Text">Segoe UI Variable Text, Segoe UI</FontFamily>
+
+    <Style x:Key="Text.H1" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource Font.Display}" />
+        <Setter Property="FontSize" Value="{StaticResource Font.H1}" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+        <Setter Property="TextOptions.TextFormattingMode" Value="Ideal" />
+    </Style>
+
+    <Style x:Key="Text.H2" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource Font.Display}" />
+        <Setter Property="FontSize" Value="{StaticResource Font.H2}" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+    </Style>
+
+    <Style x:Key="Text.Body" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource Font.Text}" />
+        <Setter Property="FontSize" Value="{StaticResource Font.Body}" />
+        <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+        <Setter Property="TextOptions.TextFormattingMode" Value="Ideal" />
+    </Style>
+
+    <Style x:Key="Text.Caption" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource Font.Text}" />
+        <Setter Property="FontSize" Value="{StaticResource Font.Caption}" />
+        <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
+    </Style>
+
+    <Style x:Key="Card" TargetType="Border">
+        <Setter Property="Background" Value="{DynamicResource CardBg}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource Stroke}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="{StaticResource Radius.Card}" />
+        <Setter Property="Padding" Value="20" />
+    </Style>
+
+    <Style x:Key="NavButton" TargetType="RadioButton">
+        <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
+        <Setter Property="FontFamily" Value="{StaticResource Font.Text}" />
+        <Setter Property="FontSize" Value="{StaticResource Font.Body}" />
+        <Setter Property="Height" Value="40" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="RadioButton">
+                    <Grid>
+                        <!-- 选中高亮：每个导航项自带并弹簧弹出，避免共享指示块出现「两个选中」 -->
+                        <Border x:Name="SelBg" Background="{DynamicResource AccentSoft}"
+                                CornerRadius="{StaticResource Radius.Control}" Opacity="0"
+                                RenderTransformOrigin="0.5,0.5">
+                            <Border.RenderTransform>
+                                <ScaleTransform x:Name="SelScale" ScaleX="0.96" ScaleY="0.96" />
+                            </Border.RenderTransform>
+                        </Border>
+                        <Border x:Name="Bg" Background="Transparent" CornerRadius="{StaticResource Radius.Control}" />
+                        <Border x:Name="Mark" Width="3" HorizontalAlignment="Left" Margin="0,6,0,6"
+                                Background="{DynamicResource Accent}" CornerRadius="2" Visibility="Collapsed" />
+                        <ContentPresenter Margin="20,0,10,0" VerticalAlignment="Center" />
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Bg" Property="Background" Value="{DynamicResource HoverOverlay}" />
+                        </Trigger>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="Mark" Property="Visibility" Value="Visible" />
+                            <Setter Property="Foreground" Value="{DynamicResource Accent}" />
+                            <Setter Property="FontWeight" Value="SemiBold" />
+                            <Trigger.EnterActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="SelBg" Storyboard.TargetProperty="Opacity"
+                                                         To="1" Duration="0:0:0.16" />
+                                        <DoubleAnimation Storyboard.TargetName="SelScale" Storyboard.TargetProperty="ScaleX"
+                                                         To="1" Duration="0:0:0.26">
+                                            <DoubleAnimation.EasingFunction>
+                                                <anim:SpringEase Stiffness="700" Damping="34" />
+                                            </DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                        <DoubleAnimation Storyboard.TargetName="SelScale" Storyboard.TargetProperty="ScaleY"
+                                                         To="1" Duration="0:0:0.26">
+                                            <DoubleAnimation.EasingFunction>
+                                                <anim:SpringEase Stiffness="700" Damping="34" />
+                                            </DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.EnterActions>
+                            <Trigger.ExitActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="SelBg" Storyboard.TargetProperty="Opacity"
+                                                         To="0" Duration="0:0:0.12" />
+                                        <DoubleAnimation Storyboard.TargetName="SelScale" Storyboard.TargetProperty="ScaleX"
+                                                         To="0.96" Duration="0:0:0.12" />
+                                        <DoubleAnimation Storyboard.TargetName="SelScale" Storyboard.TargetProperty="ScaleY"
+                                                         To="0.96" Duration="0:0:0.12" />
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.ExitActions>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- 模式分段控件:选中态用填充胶囊(设计稿里 G 模式是橙色) -->
+    <Style x:Key="SegmentedButton" TargetType="RadioButton">
+        <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
+        <Setter Property="FontFamily" Value="{StaticResource Font.Text}" />
+        <Setter Property="FontSize" Value="{StaticResource Font.Body}" />
+        <Setter Property="Padding" Value="14,6" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="RadioButton">
+                    <Border x:Name="Pill" Background="Transparent" CornerRadius="{StaticResource Radius.Small}" Padding="{TemplateBinding Padding}">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Pill" Property="Background" Value="{DynamicResource HoverOverlay}" />
+                        </Trigger>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="Pill" Property="Background" Value="{DynamicResource GMode}" />
+                            <Setter Property="Foreground" Value="White" />
+                            <Setter Property="FontWeight" Value="SemiBold" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+</ResourceDictionary>

@@ -1,0 +1,17 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <RootNamespace>TccG15.Tests</RootNamespace>
+    <AssemblyName>TccG15.Tests</AssemblyName>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\TccG15.Core\TccG15.Core.csproj" />
+    <ProjectReference Include="..\..\src\TccG15.Hardware\TccG15.Hardware.csproj" />
+    <ProjectReference Include="..\..\src\TccG15.App\TccG15.App.csproj" />
+  </ItemGroup>
+
+</Project>

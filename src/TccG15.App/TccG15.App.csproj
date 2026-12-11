@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <RootNamespace>TccG15.App</RootNamespace>
+    <AssemblyName>TccG15.App</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\TccG15.Core\TccG15.Core.csproj" />
+    <ProjectReference Include="..\TccG15.Hardware\TccG15.Hardware.csproj" />
+  </ItemGroup>
+
+</Project>

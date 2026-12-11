@@ -1,0 +1,172 @@
+<UserControl x:Class="TccG15.Ui.Views.OverviewView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:TccG15.Ui.Controls"
+             TextOptions.TextFormattingMode="Ideal">
+
+    <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="pack://application:,,,/TccG15.Ui;component/Themes/SharedResources.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </UserControl.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- 设备不可用横幅:依赖硬件的区域必须有降级态,不能空白 -->
+        <Border Grid.Row="0" Background="{DynamicResource WarningBg}" CornerRadius="{StaticResource Radius.Inset}"
+                Padding="14,10" Margin="0,0,0,12"
+                Visibility="{Binding DeviceUsable, Converter={StaticResource BoolToVisibility}, ConverterParameter=Inverse}">
+            <StackPanel Orientation="Horizontal">
+                <Ellipse Style="{StaticResource LegendDot}" Fill="{DynamicResource Warn}" Margin="0,0,8,0" />
+                <TextBlock Style="{StaticResource Text.Body}" Foreground="{DynamicResource Warn}"
+                           Text="读不到温度:请确认驱动已安装、程序以管理员身份运行;采样会继续重试。" />
+            </StackPanel>
+        </Border>
+
+        <!-- 两张温度卡 -->
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <controls:GlassSurface Grid.Column="0" Style="{StaticResource GlassCard}" Margin="0,0,8,0"
+                                GlowBrush="{Binding GpuTempBrush}" GlowLevel="0.18">
+                <StackPanel>
+                    <TextBlock Text="{Binding GpuCardTitle}" Style="{StaticResource Text.Caption}" />
+                    <Grid Margin="0,10,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <controls:RingGauge Grid.Column="0" Width="96" Height="96" Margin="0,0,16,0"
+                                            Value="{Binding GpuGaugeValue}" Maximum="{Binding GaugeMaximum}"
+                                            StrokeBrush="{Binding GpuTempBrush}"
+                                            TrackBrush="{DynamicResource Divider}" />
+
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding GpuTempText}" Style="{StaticResource Text.Metric}"
+                                       AutomationProperties.Name="GPU 温度" />
+                            <TextBlock Text="°C" Style="{StaticResource Text.Caption}"
+                                       VerticalAlignment="Bottom" Margin="3,0,0,10" />
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="2" Margin="22,0,0,0" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding GpuRpmText}" Style="{StaticResource Text.Number}" Margin="0,0,0,6" />
+                            <TextBlock Text="{Binding GpuPercentText}" Style="{StaticResource Text.Number}"
+                                       Margin="0,0,0,6"
+                                       Visibility="{Binding GpuHasPercent, Converter={StaticResource BoolToVisibility}}" />
+                            <TextBlock Text="{Binding GpuSensorsText}" Style="{StaticResource Text.Number}" />
+                            <TextBlock Text="{Binding GpuStatusText}" Style="{StaticResource Text.Caption}"
+                                       Foreground="{Binding GpuTempBrush}" Margin="0,6,0,0" />
+                        </StackPanel>
+                    </Grid>
+
+                    <controls:Sparkline Height="22" Margin="0,12,0,0"
+                                        Values="{Binding GpuTrend}"
+                                        BarBrush="{Binding GpuTempBrush}" />
+                </StackPanel>
+            </controls:GlassSurface>
+
+            <controls:GlassSurface Grid.Column="1" Style="{StaticResource GlassCard}" Margin="8,0,0,0"
+                                GlowBrush="{Binding CpuTempBrush}" GlowLevel="0.18">
+                <StackPanel>
+                    <TextBlock Text="{Binding CpuCardTitle}" Style="{StaticResource Text.Caption}" />
+                    <Grid Margin="0,10,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <controls:RingGauge Grid.Column="0" Width="96" Height="96" Margin="0,0,16,0"
+                                            Value="{Binding CpuGaugeValue}" Maximum="{Binding GaugeMaximum}"
+                                            StrokeBrush="{Binding CpuTempBrush}"
+                                            TrackBrush="{DynamicResource Divider}" />
+
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding CpuTempText}" Style="{StaticResource Text.Metric}"
+                                       AutomationProperties.Name="CPU 温度" />
+                            <TextBlock Text="°C" Style="{StaticResource Text.Caption}"
+                                       VerticalAlignment="Bottom" Margin="3,0,0,10" />
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="2" Margin="22,0,0,0" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding CpuRpmText}" Style="{StaticResource Text.Number}" Margin="0,0,0,6" />
+                            <TextBlock Text="{Binding CpuPercentText}" Style="{StaticResource Text.Number}"
+                                       Margin="0,0,0,6"
+                                       Visibility="{Binding CpuHasPercent, Converter={StaticResource BoolToVisibility}}" />
+                            <TextBlock Text="{Binding CpuSensorsText}" Style="{StaticResource Text.Number}" />
+                            <TextBlock Text="{Binding CpuStatusText}" Style="{StaticResource Text.Caption}"
+                                       Foreground="{Binding CpuTempBrush}" Margin="0,6,0,0" />
+                        </StackPanel>
+                    </Grid>
+
+                    <controls:Sparkline Height="22" Margin="0,12,0,0"
+                                        Values="{Binding CpuTrend}"
+                                        BarBrush="{Binding CpuTempBrush}" />
+                </StackPanel>
+            </controls:GlassSurface>
+        </Grid>
+
+        <!-- 失效保护 -->
+        <controls:GlassSurface Grid.Row="2" Style="{StaticResource GlassCard}" Margin="0,12,0,0" Padding="16">
+            <Grid>
+                <StackPanel>
+                    <TextBlock Text="失效保护" Style="{StaticResource Text.H2}" />
+                    <TextBlock Text="{Binding FailSafeDescription}" Style="{StaticResource Text.Caption}" Margin="0,4,64,0" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <Ellipse Style="{StaticResource LegendDot}" Fill="{Binding FailSafeBrush}" Margin="0,0,8,0" />
+                    <TextBlock Text="{Binding FailSafeStateText}" Style="{StaticResource Text.Body}"
+                               Foreground="{Binding FailSafeBrush}" />
+                </StackPanel>
+            </Grid>
+        </controls:GlassSurface>
+
+        <!-- 温度历史(概览页用迷你图;完整图表在「温度历史」页) -->
+        <controls:GlassSurface Grid.Row="3" Style="{StaticResource GlassCard}" Margin="0,12,0,0" Padding="16">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <Grid Grid.Row="0">
+                    <TextBlock Text="温度历史 · 最近 5 分钟" Style="{StaticResource Text.H2}" />
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                        <Ellipse Style="{StaticResource LegendDot}" Fill="{DynamicResource Warn}" />
+                        <TextBlock Text="CPU" Style="{StaticResource Text.Caption}" Margin="6,0,16,0" />
+                        <Ellipse Style="{StaticResource LegendDot}" Fill="{DynamicResource Ok}" />
+                        <TextBlock Text="GPU" Style="{StaticResource Text.Caption}" Margin="6,0,0,0" />
+                    </StackPanel>
+                </Grid>
+
+                <controls:HistoryChart Grid.Row="1" MinHeight="90" Margin="0,8,0,0"
+                                       Samples="{Binding HistorySamples}"
+                                       Window="00:05:00"
+                                       CpuBrush="{DynamicResource Warn}"
+                                       GpuBrush="{DynamicResource Ok}"
+                                       GridBrush="{DynamicResource Divider}"
+                                       LabelBrush="{DynamicResource TextTertiary}"
+                                       EventBrush="{DynamicResource Accent}"
+                                       EmptyText="采样一分钟后就会出现曲线" />
+
+                <TextBlock Grid.Row="2" HorizontalAlignment="Right" Margin="0,4,64,0"
+                           Style="{StaticResource Text.Caption}"
+                           Text="完整图表(30 分钟 / 2 小时)与 CSV 导出 → 「温度历史」页" />
+            </Grid>
+        </controls:GlassSurface>
+    </Grid>
+</UserControl>

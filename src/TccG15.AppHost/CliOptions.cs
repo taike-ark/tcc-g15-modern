@@ -1,0 +1,124 @@
+namespace TccG15.AppHost;
+
+/// <summary>
+/// 命令行开关(与 docs/04 F9 对齐)。旧版只认 <c>--minimized</c>,这里保持兼容并补齐排查入口。
+/// </summary>
+internal sealed class CliOptions
+{
+    public bool Minimized { get; private init; }
+
+    public bool Simulate { get; private init; }
+
+    /// <summary>安全模式:只读,不写模式/占空比(排查「是不是软件把风扇搞坏了」)。</summary>
+    public bool SafeMode { get; private init; }
+
+    public bool Diagnostics { get; private init; }
+
+    /// <summary>诊断报告输出位置(文件或目录);<c>null</c> = 数据目录。</summary>
+    public string? DiagnosticsOutput { get; private init; }
+
+    public string? ExportSettingsPath { get; private init; }
+
+    public string? ImportSettingsPath { get; private init; }
+
+    public string? Error { get; private init; }
+
+    public bool ShowHelp { get; private init; }
+
+    public const string Usage = """
+        用法:TccG15.exe [选项]
+
+          --minimized              启动后直接驻留托盘(旧版兼容,自启任务使用)
+          --simulate               使用模拟硬件通道(无 Dell 机器也能演示/开发 UI)
+          --safe-mode              安全模式:只读,不切换模式、不写风扇
+          --diagnostics            输出诊断报告(Markdown)到日志目录后退出
+          --diagnostics-out <path> 指定诊断报告输出文件/目录(便于提权运行后取回)
+          --export-settings <path> 导出当前配置后退出
+          --import-settings <path> 导入配置后启动
+          --help                   显示本帮助
+        """;
+
+    public static CliOptions Parse(string[] args)
+    {
+        bool minimized = false;
+        bool simulate = false;
+        bool safeMode = false;
+        bool diagnostics = false;
+        bool help = false;
+        string? diagnosticsOut = null;
+        string? export = null;
+        string? import = null;
+        string? error = null;
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            string arg = args[i];
+            switch (arg.ToLowerInvariant())
+            {
+                case "--minimized":
+                case "-m":
+                    minimized = true;
+                    break;
+                case "--simulate":
+                case "--sim":
+                case "-s":
+                    simulate = true;
+                    break;
+                case "--safe-mode":
+                    safeMode = true;
+                    break;
+                case "--diagnostics":
+                    diagnostics = true;
+                    break;
+                case "--diagnostics-out":
+                    if (i + 1 >= args.Length)
+                    {
+                        error ??= "--diagnostics-out 需要一个路径参数。";
+                        break;
+                    }
+
+                    diagnosticsOut = args[++i];
+                    break;
+                case "--export-settings":
+                    if (i + 1 >= args.Length)
+                    {
+                        error ??= "--export-settings 需要一个路径参数。";
+                        break;
+                    }
+
+                    export = args[++i];
+                    break;
+                case "--import-settings":
+                    if (i + 1 >= args.Length)
+                    {
+                        error ??= "--import-settings 需要一个路径参数。";
+                        break;
+                    }
+
+                    import = args[++i];
+                    break;
+                case "--help":
+                case "-h":
+                case "/?":
+                    help = true;
+                    break;
+                default:
+                    error ??= $"未知参数:{arg}";
+                    break;
+            }
+        }
+
+        return new CliOptions
+        {
+            Minimized = minimized,
+            Simulate = simulate,
+            SafeMode = safeMode,
+            Diagnostics = diagnostics,
+            DiagnosticsOutput = diagnosticsOut,
+            ExportSettingsPath = export,
+            ImportSettingsPath = import,
+            ShowHelp = help,
+            Error = error,
+        };
+    }
+}
