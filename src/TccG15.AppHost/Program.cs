@@ -1,5 +1,6 @@
 using System.Text;
 using System.Windows;
+using TccG15.Hardware;
 
 namespace TccG15.AppHost;
 
@@ -52,9 +53,25 @@ internal static class Program
             return DiagnosticsRunner.ExportSettings(exportPath);
         }
 
+        // 启动即尝试提权:普通双击、启动文件夹、旧快捷方式都能拿到可读写硬件的实例。
+        // 自启任务本身已经 HighestAvailable,不会再弹 UAC;用户取消则继续只读运行。
+        if (ShouldSelfElevate(options) && Elevation.TryRelaunch(args, out _))
+        {
+            return 0;
+        }
+
         var app = new HostApp(options);
         return app.Run();
     }
+
+    private static bool ShouldSelfElevate(CliOptions options) =>
+        !options.Elevated &&
+        !options.NoElevate &&
+        !options.Simulate &&
+        !options.SafeMode &&
+        !options.Diagnostics &&
+        options.ExportSettingsPath is null &&
+        !AdminCheck.IsAdministrator();
 
     private static void WriteFatalLog(Exception exception)
     {

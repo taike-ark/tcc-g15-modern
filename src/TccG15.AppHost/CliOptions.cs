@@ -7,6 +7,15 @@ internal sealed class CliOptions
 {
     public bool Minimized { get; private init; }
 
+    /// <summary>由自启任务拉起(用于权限日志/行为区分)。</summary>
+    public bool Autostart { get; private init; }
+
+    /// <summary>已经通过 runas 提权过的实例,防止再套娃。</summary>
+    public bool Elevated { get; private init; }
+
+    /// <summary>明确要求只读启动,不尝试自动提权。</summary>
+    public bool NoElevate { get; private init; }
+
     public bool Simulate { get; private init; }
 
     /// <summary>安全模式:只读,不写模式/占空比(排查「是不是软件把风扇搞坏了」)。</summary>
@@ -28,7 +37,10 @@ internal sealed class CliOptions
     public const string Usage = """
         用法:TccG15.exe [选项]
 
-          --minimized              启动后直接驻留托盘(旧版兼容,自启任务使用)
+          --minimized              启动后直接驻留托盘(旧版兼容)
+          --autostart              由开机自启任务拉起(权限日志用)
+          --no-elevate             不自动请求管理员权限(只读运行)
+          --elevated               内部标记:已经提权,避免重复弹 UAC
           --simulate               使用模拟硬件通道(无 Dell 机器也能演示/开发 UI)
           --safe-mode              安全模式:只读,不切换模式、不写风扇
           --diagnostics            输出诊断报告(Markdown)到日志目录后退出
@@ -41,6 +53,9 @@ internal sealed class CliOptions
     public static CliOptions Parse(string[] args)
     {
         bool minimized = false;
+        bool autostart = false;
+        bool elevated = false;
+        bool noElevate = false;
         bool simulate = false;
         bool safeMode = false;
         bool diagnostics = false;
@@ -58,6 +73,15 @@ internal sealed class CliOptions
                 case "--minimized":
                 case "-m":
                     minimized = true;
+                    break;
+                case "--autostart":
+                    autostart = true;
+                    break;
+                case "--no-elevate":
+                    noElevate = true;
+                    break;
+                case "--elevated":
+                    elevated = true;
                     break;
                 case "--simulate":
                 case "--sim":
@@ -111,6 +135,9 @@ internal sealed class CliOptions
         return new CliOptions
         {
             Minimized = minimized,
+            Autostart = autostart,
+            Elevated = elevated,
+            NoElevate = noElevate,
             Simulate = simulate,
             SafeMode = safeMode,
             Diagnostics = diagnostics,

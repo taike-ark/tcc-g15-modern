@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Security;
 
 namespace TccG15.App.Startup;
@@ -13,7 +13,7 @@ public static class AutostartTask
 {
     public const string TaskName = "TCC-G15-Modern";
     public const string Description = "TCC-G15 Modern autostart (github.com/AlexIII/tcc-g15, GPLv3)";
-    public const string DefaultArguments = "--minimized";
+    public const string DefaultArguments = "--autostart --minimized";
 
     /// <summary>生成任务计划 XML。路径会做 XML 转义;非 <c>.exe</c> 路径抛异常(旧版此时返回 -100)。</summary>
     public static string BuildTaskXml(string exePath, string arguments = DefaultArguments)

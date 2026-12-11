@@ -117,7 +117,7 @@ internal sealed class HostRuntime : IShellHost, IModeController, IDisposable
         _administrator = AdminCheck.IsAdministrator();
         _usingSimulator = _cli.Simulate;
 
-        _log.Info($"=== TCC-G15 Modern 启动 (pid {Environment.ProcessId}, admin={_administrator}, simulate={_usingSimulator}, safe-mode={_safeMode}) ===");
+        _log.Info($"=== TCC-G15 Modern 启动 (pid {Environment.ProcessId}, admin={_administrator}, autostart={_cli.Autostart}, elevated={_cli.Elevated}, simulate={_usingSimulator}, safe-mode={_safeMode}) ===");
         _log.Info($"程序路径:{Environment.ProcessPath}");
         _log.Info($"数据目录:{_dataDirectory}{(AppPaths.UsedFallback ? "(首选目录不可写,已回退)" : string.Empty)}");
 

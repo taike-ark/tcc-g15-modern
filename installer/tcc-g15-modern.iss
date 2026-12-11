@@ -7,7 +7,7 @@
 ;  - 卸载时清理自启任务,并询问是否保留 %APPDATA%\TccG15Modern 配置。
 
 #define MyAppName "TCC-G15 Modern"
-#define MyAppVersion "2.1.1"
+#define MyAppVersion "2.1.2"
 #define MyAppPublisher "TCC-G15 Modern"
 #define MyAppURL "https://github.com/AlexIII/tcc-g15"
 #define MyAppExeName "TccG15.exe"
@@ -82,7 +82,7 @@ begin
   begin
     if WizardIsTaskSelected('autostart') then
     begin
-      TaskArgs := '/create /tn "TCC-G15-Modern" /tr "' + ExpandConstant('{app}\{#MyAppExeName}') + ' --minimized" ' +
+      TaskArgs := '/create /tn "TCC-G15-Modern" /tr "' + ExpandConstant('{app}\{#MyAppExeName}') + ' --autostart --minimized" ' +
                   '/sc onlogon /rl highest /f';
       if Exec(ExpandConstant('{sys}\schtasks.exe'), TaskArgs, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
         Log('自启任务创建完成,退出码 ' + IntToStr(ResultCode))

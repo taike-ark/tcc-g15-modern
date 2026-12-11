@@ -18,7 +18,7 @@ param(
     [string]$Configuration = 'Release',
     [string]$Output = 'dist',
     [string]$Runtime = 'win-x64',
-    [string]$Version = '2.1.1',
+    [string]$Version = '2.1.2',
     [switch]$Zip,
     [switch]$SelfContained
 )
