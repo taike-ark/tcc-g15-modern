@@ -20,6 +20,7 @@ public partial class Shell : Window
     private bool _closeAllowed;
     private bool _introPlayed;
     private int _lastPageIndex;
+    private bool _customDialogOpen;
 
     public Shell()
     {
@@ -51,6 +52,7 @@ public partial class Shell : Window
         DataContext = viewModel;
         viewModel.ThemeChanged += (_, preference) => SetTheme(preference);
         viewModel.PropertyChanged += OnViewModelPropertyChanged;
+        viewModel.CustomCurveRequested += OnCustomCurveRequested;
         SetTheme(viewModel.Theme);
         _lastPageIndex = (int)viewModel.CurrentPageKey;
     }
@@ -98,6 +100,37 @@ public partial class Shell : Window
         }
 
         StartFabFloat();
+    }
+
+    private void OnCustomCurveRequested(object? sender, EventArgs e)
+    {
+        ShellViewModel? vm = ViewModel;
+        if (vm is null || _customDialogOpen)
+        {
+            return;
+        }
+
+        _customDialogOpen = true;
+        try
+        {
+            var dialog = new CustomCurveWindow(
+                vm.Host,
+                vm.Theme,
+                vm.MotionEnabled,
+                vm.Overview.CpuTemp,
+                vm.Overview.GpuTemp)
+            {
+                Owner = this,
+            };
+
+            dialog.ShowDialog();
+        }
+        finally
+        {
+            _customDialogOpen = false;
+            // 命令没有直接改模式:无论应用还是取消,都让分段控件按真实模式刷新一次。
+            vm.Overview.RefreshMode();
+        }
     }
 
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)

@@ -35,6 +35,12 @@ public interface IShellHost
     /// <summary>把曲线推到采样会话(<c>null</c> 表示清除曲线、回到固定占空比)。</summary>
     void ApplyCurve(FanRole role, FanCurve? curve);
 
+    /// <summary>
+    /// 保存 CPU/GPU 两条曲线、启用曲线控制,并切到自定义模式。
+    /// 返回 <c>null</c> 表示成功,否则是可直接展示给用户的失败原因。
+    /// </summary>
+    string? ApplyCustomCurve(FanCurve cpu, FanCurve gpu);
+
     bool TrySetAutostart(bool enabled, out string? error);
 
     /// <summary>改热键;<c>null</c> 表示成功,否则是失败原因(例如被其它程序占用)。</summary>

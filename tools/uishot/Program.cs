@@ -28,6 +28,45 @@ public static class Program
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         _ = app;
 
+        if (pageName.Equals("dialog", StringComparison.OrdinalIgnoreCase))
+        {
+            ShellViewModel dialogVm = DesignData.CreateShellViewModel();
+            var dialog = new CustomCurveWindow(
+                dialogVm.Host,
+                preference,
+                motion: true,
+                dialogVm.Overview.CpuTemp,
+                dialogVm.Overview.GpuTemp);
+            var dialogRoot = (FrameworkElement)dialog.Content;
+            dialogRoot.Measure(new Size(980, 660));
+            dialogRoot.Arrange(new Rect(0, 0, 980, 660));
+            dialogRoot.UpdateLayout();
+
+            const double dialogScale = 2.0;
+            var dialogBitmap = new RenderTargetBitmap(
+                (int)(980 * dialogScale),
+                (int)(660 * dialogScale),
+                96 * dialogScale,
+                96 * dialogScale,
+                PixelFormats.Pbgra32);
+            dialogBitmap.Render(dialogRoot);
+
+            var dialogEncoder = new PngBitmapEncoder();
+            dialogEncoder.Frames.Add(BitmapFrame.Create(dialogBitmap));
+            string? dialogDirectory = Path.GetDirectoryName(Path.GetFullPath(output));
+            if (!string.IsNullOrEmpty(dialogDirectory))
+            {
+                Directory.CreateDirectory(dialogDirectory);
+            }
+
+            using (FileStream dialogStream = File.Create(output))
+            {
+                dialogEncoder.Save(dialogStream);
+            }
+
+            Console.WriteLine($"rendered dialog: {Path.GetFullPath(output)} (980x660 @{dialogScale}x, {themeName})");
+            return 0;
+        }
         const int width = 1080;
         const int height = 680;
 

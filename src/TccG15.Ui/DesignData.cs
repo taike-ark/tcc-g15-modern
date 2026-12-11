@@ -104,6 +104,13 @@ public static class DesignData
             _ = curve;
         }
 
+        public string? ApplyCustomCurve(FanCurve cpu, FanCurve gpu)
+        {
+            _ = cpu;
+            _ = gpu;
+            return null;
+        }
+
         public bool TrySetAutostart(bool enabled, out string? error)
         {
             _ = enabled;

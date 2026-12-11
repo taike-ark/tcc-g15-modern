@@ -33,6 +33,7 @@ public sealed class ShellViewModel : ObservableObject
     private readonly RelayCommand<string> _navigateCommand;
     private readonly RelayCommand _closeCommand;
     private readonly RelayCommand _cycleModeCommand;
+    private readonly RelayCommand _openCustomCommand;
 
     private AppPage _page = AppPage.Overview;
     private ThemePreference _theme;
@@ -62,6 +63,8 @@ public sealed class ShellViewModel : ObservableObject
         });
 
         _closeCommand = new RelayCommand(() => _host.RequestClose());
+        _openCustomCommand = new RelayCommand(() => CustomCurveRequested?.Invoke(this, EventArgs.Empty));
+
         _cycleModeCommand = new RelayCommand(() =>
         {
             ThermalMode next = Overview.Mode == ThermalMode.GMode ? ThermalMode.Balanced : ThermalMode.GMode;
@@ -96,6 +99,15 @@ public sealed class ShellViewModel : ObservableObject
 
     /// <summary>悬浮操作按钮：在「均衡 ↔ G 模式」之间切换(与全局热键语义一致)。</summary>
     public RelayCommand CycleModeCommand => _cycleModeCommand;
+
+    /// <summary>打开「自定义风扇曲线」二级弹窗(不直接切模式,应用成功后才切)。</summary>
+    public RelayCommand OpenCustomCommand => _openCustomCommand;
+
+    /// <summary>Shell 负责弹窗的显示与结果处理;ViewModel 只发请求。</summary>
+    public event EventHandler? CustomCurveRequested;
+
+    /// <summary>弹窗需要宿主能力(应用曲线/切模式)。</summary>
+    public IShellHost Host => _host;
 
     public string FabTooltip => Overview.Mode == ThermalMode.GMode ? "切回均衡模式" : "开启 G 模式";
 

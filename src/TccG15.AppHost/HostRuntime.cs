@@ -561,6 +561,12 @@ internal sealed class HostRuntime : IShellHost, IModeController, IDisposable
 
     public void ApplyMode(ThermalMode mode)
     {
+        // 自定义模式的语义是「按曲线调速」：任何入口切到 Custom 都保证曲线控制已启用。
+        if (mode == ThermalMode.Custom && !_settings.CurveEnabled)
+        {
+            ApplySettings(_settings with { CurveEnabled = true });
+        }
+
         if (TryApplyMode(mode))
         {
             _viewModel?.ApplySnapshot(_session.Latest, _pendingHistory, "手动切换");
@@ -637,6 +643,37 @@ internal sealed class HostRuntime : IShellHost, IModeController, IDisposable
             FanCurve curve = SettingsConversions.ForRole(settings, fan.Role);
             _session.SetCurve(fan.FanId, curve);
         }
+    }
+
+    public string? ApplyCustomCurve(FanCurve cpu, FanCurve gpu)
+    {
+        ArgumentNullException.ThrowIfNull(cpu);
+        ArgumentNullException.ThrowIfNull(gpu);
+
+        if (_safeMode)
+        {
+            return "当前处于安全模式(只读),无法切换到自定义模式。";
+        }
+
+        AppSettings updated = _settings with
+        {
+            CurveEnabled = true,
+            CpuCurve = SettingsConversions.ToPoints(cpu),
+            GpuCurve = SettingsConversions.ToPoints(gpu),
+        };
+
+        ApplySettings(updated);
+
+        if (!TryApplyMode(ThermalMode.Custom))
+        {
+            _log.Warn("自定义模式写入失败:曲线已保存,但驱动拒绝切换。");
+            return "曲线已保存,但驱动拒绝切到自定义模式。可稍后重试,或先改用均衡/G 模式。";
+        }
+
+        _viewModel?.ApplySnapshot(_session.Latest, _pendingHistory, "自定义曲线已生效");
+        _tray?.SetModeChecks(ThermalMode.Custom);
+        _log.Info("自定义曲线已应用,模式切换为 Custom。");
+        return null;
     }
 
     public void ApplyCurve(FanRole role, FanCurve? curve)

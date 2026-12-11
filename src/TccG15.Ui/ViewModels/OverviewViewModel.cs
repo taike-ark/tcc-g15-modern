@@ -53,6 +53,9 @@ public sealed class OverviewViewModel : ObservableObject
 
     public RelayCommand<string> SetModeCommand => _setModeCommand;
 
+    /// <summary>不改变模式,只让分段控件重新取一次绑定值(自定义弹窗取消后恢复显示)。</summary>
+    public void RefreshMode() => OnPropertyChanged(nameof(Mode));
+
     public string Title => "概览";
 
     public string GpuCardTitle
