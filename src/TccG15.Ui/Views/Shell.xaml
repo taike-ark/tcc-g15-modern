@@ -248,7 +248,7 @@
                             <RadioButton Content="自定义" GroupName="Mode" Style="{StaticResource SegmentedButton}"
                                          IsChecked="{Binding Overview.Mode, Mode=OneWay,
                                                      Converter={StaticResource EnumToBool}, ConverterParameter=Custom}"
-                                         Command="{Binding OpenCustomCommand}" />
+                                         Click="CustomMode_Click" />
                             <RadioButton Content="均衡" GroupName="Mode" Style="{StaticResource SegmentedButton}"
                                          IsChecked="{Binding Overview.Mode, Mode=OneWay,
                                                      Converter={StaticResource EnumToBool}, ConverterParameter=Balanced}"

@@ -102,6 +102,10 @@ public partial class Shell : Window
         StartFabFloat();
     }
 
+    /// <summary>模式条「自定义」:RadioButton 的 Click 在已选中时也会触发，因此 Custom 状态下也能重开弹窗。</summary>
+    private void CustomMode_Click(object sender, RoutedEventArgs e) =>
+        ViewModel?.OpenCustomCommand.Execute(null);
+
     private void OnCustomCurveRequested(object? sender, EventArgs e)
     {
         ShellViewModel? vm = ViewModel;

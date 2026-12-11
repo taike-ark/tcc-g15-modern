@@ -672,8 +672,24 @@ internal sealed class HostRuntime : IShellHost, IModeController, IDisposable
 
         _viewModel?.ApplySnapshot(_session.Latest, _pendingHistory, "自定义曲线已生效");
         _tray?.SetModeChecks(ThermalMode.Custom);
-        _log.Info("自定义曲线已应用,模式切换为 Custom。");
+
+        ThermalSnapshot latest = _session.Latest;
+        _log.Info(
+            $"自定义曲线已生效:CPU {DutyText(latest.CpuC, updated, FanRole.Cpu)} / " +
+            $"GPU {DutyText(latest.GpuC, updated, FanRole.Gpu)}。");
         return null;
+    }
+
+    private static string DutyText(int? tempC, AppSettings settings, FanRole role)
+    {
+        if (tempC is not int temp)
+        {
+            return "--";
+        }
+
+        FanCurve curve = SettingsConversions.ForRole(settings, role);
+        int duty = new CurveEvaluator(curve).Interpolate(temp);
+        return $"{temp}℃→{duty * 100 / 255}%";
     }
 
     public void ApplyCurve(FanRole role, FanCurve? curve)
