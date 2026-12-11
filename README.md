@@ -144,6 +144,13 @@ Set-ExecutionPolicy -Scope Process Bypass -Force
 dotnet build src\TccG15.AppHost\TccG15.AppHost.csproj -c Release   # 需要完整权限
 src\TccG15.AppHost\bin\Release\net8.0-windows\TccG15.exe --simulate # 无硬件演示
 ```
+## 下载
+
+- [最新发布（Releases）](https://github.com/taike-ark/tcc-g15-modern/releases/latest)
+- 安装版：`tcc-g15-modern-setup-2.0.0.exe`（推荐；安装与运行需管理员）
+- 免安装版：`tcc-g15-modern-2.0.0-win-x64.zip`（解压后右键“以管理员身份运行” `TccG15.exe`）
+
+运行环境：Windows 10/11 x64 + .NET 8 Desktop Runtime；安装包与 ZIP 的 SHA256 见对应 Release 页面。
 ## 许可与来源
 
 - 本项目是 [AlexIII/tcc-g15](https://github.com/AlexIII/tcc-g15)（GPL-3.0）的独立 .NET 8 / WPF 重写版，
