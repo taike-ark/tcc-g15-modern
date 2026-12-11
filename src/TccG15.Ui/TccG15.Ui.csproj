@@ -11,6 +11,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Resource Include="Assets\app.ico" />
+    <Resource Include="Assets\app.png" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\TccG15.Core\TccG15.Core.csproj" />
   </ItemGroup>
 

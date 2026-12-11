@@ -21,3 +21,7 @@ TCC-G15 Modern 是 **AlexIII/tcc-g15**（<https://github.com/AlexIII/tcc-g15>，
 
 - 原项目：<https://github.com/AlexIII/tcc-g15>
 - 原始许可证：GPL-3.0（`LICENSE` 与本仓库一致）
+
+## 图标
+
+应用图标由项目作者提供（AI 生成，已裁掉生成水印），随本项目以同一许可证分发。

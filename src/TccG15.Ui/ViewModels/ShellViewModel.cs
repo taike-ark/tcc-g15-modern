@@ -108,7 +108,7 @@ public sealed class ShellViewModel : ObservableObject
 
     public string AppSubtitle => UiText.AppSubtitle;
 
-    public string VersionText => "v2.0.0";
+    public string VersionText => "v" + (typeof(ShellViewModel).Assembly.GetName().Version?.ToString(3) ?? "0.0.0");
 
     public string DeviceText => "Dell G15 5510";
 

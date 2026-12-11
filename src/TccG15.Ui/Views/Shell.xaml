@@ -13,6 +13,7 @@
         UseLayoutRounding="True"
         SnapsToDevicePixels="True"
         Background="{DynamicResource WindowBg}"
+        Icon="pack://application:,,,/TccG15.Ui;component/Assets/app.ico"
         TextOptions.TextFormattingMode="Ideal">
 
     <WindowChrome.WindowChrome>
@@ -79,10 +80,13 @@
                 </Grid.ColumnDefinitions>
 
                 <StackPanel Grid.Column="0" Orientation="Horizontal" Margin="18,0,0,0" VerticalAlignment="Center">
-                    <Border Width="26" Height="26" CornerRadius="{StaticResource Radius.Small}" Background="{DynamicResource Accent}">
-                        <TextBlock Text="T" Foreground="{DynamicResource OnAccent}" FontSize="15"
-                                   FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                    </Border>
+                    <Image Width="26" Height="26" Stretch="UniformToFill"
+                           RenderOptions.BitmapScalingMode="HighQuality"
+                           Source="pack://application:,,,/TccG15.Ui;component/Assets/app.png">
+                        <Image.Clip>
+                            <RectangleGeometry Rect="0,0,26,26" RadiusX="7" RadiusY="7" />
+                        </Image.Clip>
+                    </Image>
                     <TextBlock Text="{Binding AppName}" Style="{StaticResource Text.Body}" FontWeight="SemiBold"
                                VerticalAlignment="Center" Margin="10,0,0,0" />
                     <TextBlock Text="{Binding AppSubtitle}" Style="{StaticResource Text.Caption}"

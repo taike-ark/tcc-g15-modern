@@ -1,5 +1,7 @@
 # TCC-G15 现代化重构
 
+<p align="left"><img src="docs/icon.png" width="96" alt="TCC-G15 Modern icon"></p>
+
 对 `tcc-g15-installer-1.6.4.exe`(Thermal Control Center for Dell G15 v1.6.4)的**现代化重写**:
 方案文档 + 已实现的 .NET 8/WPF 版本(P0–P5 代码与脚本),真机验收待执行。
 
@@ -76,7 +78,7 @@
 | P3 UI 外壳与五页 | ✅ 完成 | 自绘标题栏 + 五页导航(概览/曲线/历史/设置/诊断)+ 深浅主题 + 离屏快照 |
 | P3 概览页接实时数据 | ✅ 完成 | 快照 → 环/数值/趋势/失效保护状态;降级态与「读不到」文案 |
 | P4 新功能 | ✅ 大部分 | 曲线编辑与持久化、历史图与 CSV、诊断页与 CLI 报告、热键修饰键、失效保护可配置 |
-| P5 打包 | ✅ 已出包并验证 | `publish.ps1`(0.5 MB)+ Inno Setup 7 `.iss` → `dist\tcc-g15-modern-setup-2.0.0.exe`(2.2 MB);静默安装/卸载各 exit=0 |
+| P5 打包 | ✅ 已出包并验证 | `publish.ps1`(0.5 MB)+ Inno Setup 7 `.iss` → `dist\tcc-g15-modern-setup-2.0.1.exe`(2.2 MB);静默安装/卸载各 exit=0 |
 | 真机只读探测 | ✅ 完成 | 101 次读 0 失败;修正出参 `argr`/两参数 `ExecMethod_`;风扇 50=CPU、51=GPU(见 13 号文档) |
 | 真机写路径验收 B4–B8 | ✅ 完成 | USTT 160 可用;占空比 120≈47%、255≈满速;失效保护 5 s 触发;F17(G 键)热键切换;强杀后恢复 Balanced |
 | 显卡温度 | ✅ 已修 | AWCC 在 5510 上恒为 0;新增 NVML 读真实温度(48–50 ℃),失败回退 AWCC;CPU/GPU 型号动态显示 |
@@ -147,8 +149,8 @@ src\TccG15.AppHost\bin\Release\net8.0-windows\TccG15.exe --simulate # 无硬件�
 ## 下载
 
 - [最新发布（Releases）](https://github.com/taike-ark/tcc-g15-modern/releases/latest)
-- 安装版：`tcc-g15-modern-setup-2.0.0.exe`（推荐；安装与运行需管理员）
-- 免安装版：`tcc-g15-modern-2.0.0-win-x64.zip`（解压后右键“以管理员身份运行” `TccG15.exe`）
+- 安装版：`tcc-g15-modern-setup-2.0.1.exe`（推荐；安装与运行需管理员）
+- 免安装版：`tcc-g15-modern-2.0.1-win-x64.zip`（解压后右键“以管理员身份运行” `TccG15.exe`）
 
 运行环境：Windows 10/11 x64 + .NET 8 Desktop Runtime；安装包与 ZIP 的 SHA256 见对应 Release 页面。
 ## 许可与来源

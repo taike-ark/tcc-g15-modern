@@ -1,4 +1,4 @@
-﻿; TCC-G15 Modern 安装脚本(Inno Setup 6+)
+; TCC-G15 Modern 安装脚本(Inno Setup 6+)
 ; 用法:先运行 build\publish.ps1,再用 Inno Setup 编译本文件(build\setup.ps1 可自动调用)。
 ;
 ; 与旧版安装包的差异(docs/07 §4):
@@ -7,7 +7,7 @@
 ;  - 卸载时清理自启任务,并询问是否保留 %APPDATA%\TccG15Modern 配置。
 
 #define MyAppName "TCC-G15 Modern"
-#define MyAppVersion "2.0.0"
+#define MyAppVersion "2.0.1"
 #define MyAppPublisher "TCC-G15 Modern"
 #define MyAppURL "https://github.com/AlexIII/tcc-g15"
 #define MyAppExeName "TccG15.exe"
@@ -18,6 +18,8 @@
 #endif
 
 [Setup]
+SetupIconFile=..\src\TccG15.AppHost\Assets\app.ico
+UninstallDisplayIcon={app}\TccG15.exe
 AppId={{6C1F1C0B-8E3A-4B7E-9D1A-2C0F7A5B9E31}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
