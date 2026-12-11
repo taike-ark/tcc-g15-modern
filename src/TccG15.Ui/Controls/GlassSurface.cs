@@ -168,13 +168,13 @@ public sealed class GlassSurface : Border
 
     private bool EnableGlass()
     {
-        GlassBackdrop? backdrop = Backdrop ?? GlassBackdrop.Current;
+        GlassBackdrop? backdrop = Backdrop ?? GlassBackdrop.Resolve(this);
         return backdrop is { Enabled: true, Snapshot: not null } && backdrop.ActualWidth > 2 && backdrop.ActualHeight > 2;
     }
 
     private ImageBrush? GetBackdropBrush(Rect rect)
     {
-        GlassBackdrop? backdrop = Backdrop ?? GlassBackdrop.Current;
+        GlassBackdrop? backdrop = Backdrop ?? GlassBackdrop.Resolve(this);
         if (backdrop?.Snapshot is null)
         {
             return null;
@@ -376,9 +376,9 @@ public sealed class GlassSurface : Border
     private static Color ColorOf(string key, Color fallback) =>
         ThemeBrushes.Get(key) is SolidColorBrush solid ? solid.Color : fallback;
 
-    private static bool MotionAllowed()
+    private bool MotionAllowed()
     {
-        GlassBackdrop? backdrop = GlassBackdrop.Current;
+        GlassBackdrop? backdrop = GlassBackdrop.Resolve(this);
         return (backdrop?.Motion ?? true) && SystemParameters.ClientAreaAnimation;
     }
 

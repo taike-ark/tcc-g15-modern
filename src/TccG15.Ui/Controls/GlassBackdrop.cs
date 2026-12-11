@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
+using System.Runtime.CompilerServices;
 using System.Windows.Threading;
 using TccG15.Ui.Theming;
 
@@ -58,8 +59,37 @@ public sealed class GlassBackdrop : FrameworkElement
         Unloaded += OnUnloaded;
     }
 
-    /// <summary>当前窗口的玻璃背景（由 Shell 提供）。玻璃面板可以用它自动采样。</summary>
+    private static readonly ConditionalWeakTable<Window, GlassBackdrop> ByWindow = new();
+
+    /// <summary>最近一次渲染的背景层（仅作兜底；多窗口时优先按窗口解析）。</summary>
     public static GlassBackdrop? Current { get; private set; }
+
+    /// <summary>
+    /// 按元素所属窗口解析背景层。Shell 与自定义弹窗各有一个 GlassBackdrop，
+    /// 不能共用全局 <see cref="Current"/>，否则两个窗口会互相覆盖采样源，产生闪烁。
+    /// </summary>
+    public static GlassBackdrop? Resolve(DependencyObject element)
+    {
+        Window? window = Window.GetWindow(element);
+        if (window is not null && ByWindow.TryGetValue(window, out GlassBackdrop? registered))
+        {
+            return registered;
+        }
+
+        return Current;
+    }
+
+    private void RegisterForWindow()
+    {
+        Window? window = Window.GetWindow(this);
+        if (window is null)
+        {
+            return;
+        }
+
+        ByWindow.Remove(window);
+        ByWindow.Add(window, this);
+    }
 
     /// <summary>快照更新时触发；玻璃面板据此重绘（低帧率，避免每帧全量刷新）。</summary>
     public static event EventHandler? SnapshotUpdated;
@@ -109,6 +139,7 @@ public sealed class GlassBackdrop : FrameworkElement
         }
 
         Current = this;
+        RegisterForWindow();
 
         if (!Enabled)
         {
@@ -142,6 +173,7 @@ public sealed class GlassBackdrop : FrameworkElement
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
         Current = this;
+        RegisterForWindow();
         _lastTick = DateTime.UtcNow;
         if (Enabled && Motion)
         {
