@@ -170,7 +170,10 @@ public sealed class ComWbemSession : IWbemSession
                 dynamic outParams = _instance.ExecMethod_(methodName, inParams);
                 if (!TryReadOutValue(outParams, out raw))
                 {
+                    // 「调用成功但出参读不到」不能当成功:否则降级机制永远不会触发。
                     raw = AwccResult.Invalid;
+                    LastError = $"{methodName}({candidate}) 出参无法解析(ReturnValue/argr)。";
+                    return false;
                 }
 
                 LastError = null;

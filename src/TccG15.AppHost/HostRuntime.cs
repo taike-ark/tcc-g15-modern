@@ -7,6 +7,7 @@ using TccG15.App.Diagnostics;
 using TccG15.App.Hotkeys;
 using TccG15.App.Lifecycle;
 using TccG15.App.Sampling;
+using TccG15.App.Devices;
 using TccG15.App.Settings;
 using TccG15.App.Startup;
 using TccG15.AppHost.Hotkeys;
@@ -49,6 +50,7 @@ internal sealed class HostRuntime : IShellHost, IModeController, IDisposable
     private readonly SessionMarker _marker;
 
     private volatile AppSettings _settings;
+    private string _fanCachePath = string.Empty;
     private SingleInstance? _singleInstance;
     private AwccDevice _device = null!;
     private IReadOnlyList<FanDescriptor> _fans = Array.Empty<FanDescriptor>();
@@ -85,6 +87,7 @@ internal sealed class HostRuntime : IShellHost, IModeController, IDisposable
         _cli = cli;
         _dispatcher = dispatcher;
         _dataDirectory = AppPaths.DataDirectory;
+        _fanCachePath = Path.Combine(_dataDirectory, "fans.json");
         Directory.CreateDirectory(_dataDirectory);
 
         _log = new RollingLog(Path.Combine(AppPaths.LogDirectory, "app.log"));
@@ -286,10 +289,29 @@ internal sealed class HostRuntime : IShellHost, IModeController, IDisposable
         _log.Info(_gpuTemperature is null
             ? $"GPU 温度源:AWCC({nvmlError})"
             : $"GPU 温度源:NVML({_gpuTemperature.Name ?? "未知型号"})");
-        _fans = FanDiscovery.Discover(_device);
+        _fans = LoadOrDiscoverFans();
         _log.Info(_fans.Count == 0
             ? "没有发现风扇(驱动缺失或非 Dell 机器)。"
             : "发现 " + string.Join(", ", _fans.Select(f => $"fan{f.FanId}={f.Role}({f.RoleSource})")));
+    }
+
+    private IReadOnlyList<FanDescriptor> LoadOrDiscoverFans()
+    {
+        IReadOnlyList<FanTopologyEntry>? cached = _cli.RescanFans ? null : FanTopologyStore.TryLoad(_fanCachePath);
+        if (cached is { Count: > 0 } && FanTopologyCache.Matches(_device, cached))
+        {
+            _log.Info($"风扇拓扑缓存命中({cached.Count} 个):{_fanCachePath}");
+            return FanTopologyCache.Restore(cached);
+        }
+
+        IReadOnlyList<FanDescriptor> discovered = FanDiscovery.Discover(_device);
+        if (discovered.Count > 0)
+        {
+            FanTopologyStore.Save(_fanCachePath, FanTopologyCache.Capture(discovered));
+            _log.Info($"风扇扫描完成,已缓存 {discovered.Count} 个风扇:{_fanCachePath}");
+        }
+
+        return discovered;
     }
 
     private void CreateSession()
@@ -844,7 +866,7 @@ internal sealed class HostRuntime : IShellHost, IModeController, IDisposable
         builder.AppendLine("# TCC-G15 Modern 诊断报告(界面)");
         builder.AppendLine();
         builder.AppendLine($"- 时间:{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz}");
-        builder.AppendLine($"- 版本:2.0.0 · 模拟:{_usingSimulator} · 安全模式:{_safeMode}");
+        builder.AppendLine($"- 版本:{GetType().Assembly.GetName().Version?.ToString(3) ?? "0.0.0"} · 模拟:{_usingSimulator} · 安全模式:{_safeMode}");
         builder.AppendLine($"- CPU/GPU:{FormatTemperature(snapshot.CpuC)} / {FormatTemperature(snapshot.GpuC)}");
         builder.AppendLine($"- 模式:{ThermalModes.ToLegacyName(snapshot.Mode)} · 失效保护:{snapshot.FailSafeState}");
         builder.AppendLine();

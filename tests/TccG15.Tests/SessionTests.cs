@@ -1,3 +1,5 @@
+using System.Threading;
+using System.Threading.Tasks;
 using TccG15.Core.Curve;
 using TccG15.Core.Devices;
 using TccG15.Core.Protocol;
@@ -69,12 +71,82 @@ public sealed class SessionTests
     }
 
     [Fact]
-    public void GpuTemperatureFallsBackToAwccWhenDriverUnavailable()
+    public void GpuTemperatureFallsBackToAwccWhenNoDriverSource()
     {
-        (ThermalSession session, _, _, _, _) = Create(gpuTemperature: new FakeGpuTemperature(null));
+        (ThermalSession session, _, _, _, _) = Create(gpuTemperature: null);
         ThermalSnapshot snapshot = session.Tick();
 
         Assert.Equal(48, snapshot.GpuC ?? -1);
+    }
+
+    [Fact]
+    public void GpuDriverGlitchBridgesWithLastValueAndRejectsZeroFallback()
+    {
+        var driver = new FakeGpuTemperature(50);
+        (ThermalSession session, SimulatedAwccChannel channel, _, _, _) = Create(gpuTemperature: driver);
+        Assert.Equal(50, session.Tick().GpuC ?? -1);
+
+        // 前两拍读不到:沿用上一次有效值,不跳 0、也不立刻切 AWCC。
+        driver.Value = null;
+        Assert.Equal(50, session.Tick().GpuC ?? -1);
+        Assert.Equal(50, session.Tick().GpuC ?? -1);
+
+        // 第三拍仍失败才回退 AWCC;真机传感器 6 恒 0,必须视为无数据。
+        channel.TemperatureProvider = sensorId => sensorId == 6 ? 0 : 55;
+        ThermalSnapshot snapshot = session.Tick();
+        Assert.Null(snapshot.GpuC);
+    }
+
+    [Fact]
+    public void ConcurrentCurveUpdatesDoNotBreakSampling()
+    {
+        (ThermalSession session, _, _, ManualClock clock, _) = Create(initialMode: ThermalMode.Custom);
+        using var cts = new CancellationTokenSource();
+        Task writer = Task.Run(() =>
+        {
+            int i = 0;
+            while (!cts.IsCancellationRequested)
+            {
+                var points = new[]
+                {
+                    new CurvePoint(30, i % 255),
+                    new CurvePoint(100, (i * 7) % 255),
+                };
+                session.SetCurve(50, new FanCurve("cpu", points));
+                session.SetCurve(51, new FanCurve("gpu", points));
+                i++;
+            }
+        });
+
+        for (int i = 0; i < 1500; i++)
+        {
+            session.Tick();
+            clock.AdvanceSeconds(1);
+        }
+
+        cts.Cancel();
+        writer.Wait();
+
+        Assert.Equal(0, session.ConsecutiveErrors);
+        Assert.True(session.Latest.Sequence >= 1500);
+    }
+
+    [Fact]
+    public void FailSafeWriteFailureDoesNotStayTripped()
+    {
+        (ThermalSession session, SimulatedAwccChannel channel, FakeModeController mode, ManualClock clock, _) = Create();
+        channel.TemperatureProvider = _ => 100;
+        mode.AcceptWrites = false;
+
+        for (int i = 0; i < 12; i++)
+        {
+            clock.AdvanceSeconds(1);
+            session.Tick();
+        }
+
+        Assert.True(session.Latest.FailSafeState != FailSafeState.Tripped);
+        Assert.True(mode.Applied > 0);
+        Assert.Equal(ThermalMode.Balanced, session.Latest.Mode);
     }
 
     [Fact]

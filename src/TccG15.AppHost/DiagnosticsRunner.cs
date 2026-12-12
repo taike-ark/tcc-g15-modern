@@ -52,6 +52,7 @@ internal static class DiagnosticsRunner
         builder.AppendLine("# TCC-G15 Modern 诊断报告");
         builder.AppendLine();
         builder.AppendLine($"- 时间:{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz}");
+        builder.AppendLine($"- 版本:{typeof(DiagnosticsRunner).Assembly.GetName().Version?.ToString(3) ?? "0.0.0"}");
         builder.AppendLine($"- 程序:{Environment.ProcessPath}");
         builder.AppendLine($"- 管理员:{AdminCheck.IsAdministrator()}");
         builder.AppendLine($"- 模拟后端:{simulated}");

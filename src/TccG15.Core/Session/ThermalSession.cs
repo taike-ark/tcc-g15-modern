@@ -23,7 +23,8 @@ public sealed class ThermalSession
     private readonly FanSpeedWriter _fanWriter;
     private readonly ThermalSessionOptions _options;
     private readonly IGpuTemperatureSource? _gpuTemperature;
-    private readonly Dictionary<int, CurveEvaluator> _curves = new();
+    // copy-on-write:配置线程整体替换引用,采样线程只读旧快照,不需要锁。
+    private volatile IReadOnlyDictionary<int, CurveEvaluator> _curves = new Dictionary<int, CurveEvaluator>();
     private readonly object _sync = new();
 
     private ThermalSnapshot _latest = ThermalSnapshot.Empty;
@@ -31,6 +32,8 @@ public sealed class ThermalSession
     private int _consecutiveErrors;
     private int _cpuSpeed;
     private int _gpuSpeed;
+    private int? _lastGpuTemp;
+    private int _gpuReadMisses;
 
     public ThermalSession(
         AwccDevice device,
@@ -98,13 +101,17 @@ public sealed class ThermalSession
     /// <summary>给某个风扇挂曲线(<c>null</c> 表示取消)。只在 Custom 模式下生效。</summary>
     public void SetCurve(int fanId, FanCurve? curve)
     {
+        var next = new Dictionary<int, CurveEvaluator>(_curves);
         if (curve is null)
         {
-            _curves.Remove(fanId);
-            return;
+            next.Remove(fanId);
+        }
+        else
+        {
+            next[fanId] = new CurveEvaluator(curve);
         }
 
-        _curves[fanId] = new CurveEvaluator(curve);
+        _curves = next;
     }
 
     /// <summary>
@@ -116,8 +123,7 @@ public sealed class ThermalSession
         try
         {
             int? cpuTemp = ReadFanTemperature(CpuFan);
-            // 优先驱动侧(NVML)的独显温度:部分机型 AWCC 的 GPU 传感器恒为 0。
-            int? gpuTemp = _gpuTemperature?.ReadTemperature() ?? ReadFanTemperature(GpuFan);
+            int? gpuTemp = ReadGpuTemperature();
             int? cpuRpm = CpuFan is null ? null : _device.ReadFanRpm(CpuFan.FanId);
             int? gpuRpm = GpuFan is null ? null : _device.ReadFanRpm(GpuFan.FanId);
             int? cpuPercent = CpuFan is null ? null : _device.ReadFanRpmPercent(CpuFan.FanId);
@@ -138,9 +144,18 @@ public sealed class ThermalSession
                 _failSafe.Reset();
                 failSafe = new FailSafeDecision(FailSafeState.Idle, false, false, FailSafeReason.None, null);
             }
-            if (failSafe.ShouldTrip && _modeController.TryApplyMode(ThermalMode.GMode))
+            if (failSafe.ShouldTrip)
             {
-                mode = ThermalMode.GMode;
+                if (_modeController.TryApplyMode(ThermalMode.GMode))
+                {
+                    mode = ThermalMode.GMode;
+                }
+                else
+                {
+                    // 写失败不能让状态机停在 Tripped:否则 UI 说已保护,实际没切;
+                    // 回滚后重新计时,下一轮高温会再次尝试。
+                    _failSafe.CancelTrip();
+                }
             }
             else if (failSafe.ShouldRestore && failSafe.ModeToRestore is ThermalMode restoreTo
                      && _modeController.TryApplyMode(restoreTo))
@@ -173,7 +188,7 @@ public sealed class ThermalSession
                 gpuRpm,
                 mode,
                 _device.Health,
-                failSafe.State,
+                _failSafe.State,
                 CpuFan is null ? null : cpuCommanded,
                 GpuFan is null ? null : gpuCommanded,
                 cpuPercent,
@@ -200,6 +215,39 @@ public sealed class ThermalSession
         }
     }
 
+    private const int GpuFallbackAfterMisses = 3;
+
+    /// <summary>
+    /// GPU 温度:NVML 优先,偶发读失败时先沿用上一次有效值(最多 3 拍);
+    /// 超过后再回退 AWCC,但 AWCC 的 0℃ 在本机是「无数据」,不能当真实温度。
+    /// </summary>
+    private int? ReadGpuTemperature()
+    {
+        if (_gpuTemperature is null)
+        {
+            return SanitizeAwccGpu(ReadFanTemperature(GpuFan));
+        }
+
+        int? value = _gpuTemperature.ReadTemperature();
+        if (value is int temp)
+        {
+            _lastGpuTemp = temp;
+            _gpuReadMisses = 0;
+            return temp;
+        }
+
+        _gpuReadMisses++;
+        if (_gpuReadMisses < GpuFallbackAfterMisses)
+        {
+            return _lastGpuTemp;
+        }
+
+        return SanitizeAwccGpu(ReadFanTemperature(GpuFan));
+    }
+
+    private static int? SanitizeAwccGpu(int? value) =>
+        value is int temp && temp > 0 ? temp : null;
+
     private int? ReadFanTemperature(FanDescriptor? fan)
     {
         if (fan?.PrimarySensorId is not int sensorId)
@@ -214,7 +262,8 @@ public sealed class ThermalSession
     private int CommandFan(FanDescriptor fan, int? tempC, int fallbackSpeed)
     {
         int target = fallbackSpeed;
-        if (tempC is int temp && _curves.TryGetValue(fan.FanId, out CurveEvaluator? evaluator))
+        IReadOnlyDictionary<int, CurveEvaluator> curves = _curves;
+        if (tempC is int temp && curves.TryGetValue(fan.FanId, out CurveEvaluator? evaluator))
         {
             target = evaluator.Evaluate(temp);
         }

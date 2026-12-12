@@ -1,4 +1,4 @@
-﻿using TccG15.Core.Protocol;
+using TccG15.Core.Protocol;
 using TccG15.Core.Time;
 
 namespace TccG15.Core.Safety;
@@ -71,9 +71,12 @@ public sealed class FailSafeOptions
 /// 1. 单次读不到温度不再立即算高温,而是连续 <see cref="FailSafeOptions.SensorFailureThreshold"/> 次才算;
 /// 2. 温度超限与传感器故障记为不同 <see cref="FailSafeReason"/>,便于 UI/日志区分;
 /// 3. 触发与复位都通过返回值表达,不再直接改 UI 控件。
+/// 线程模型:UI 线程会调用 Configure/SetEnabled/NotifyUserModeChanged/CancelTrip,
+/// 采样线程调用 Tick,因此所有公开入口共用一把轻量锁;锁内不调用任何外部代码。
 /// </remarks>
 public sealed class FailSafeStateMachine
 {
+    private readonly object _sync = new();
     private readonly IClock _clock;
     private FailSafeOptions _options;
 
@@ -82,6 +85,7 @@ public sealed class FailSafeStateMachine
     private int _sensorFailureStreak;
     private bool _tripped;
     private ThermalMode? _modeWhenTripped;
+    private FailSafeState _state = FailSafeState.Idle;
 
     public FailSafeStateMachine(IClock clock, FailSafeOptions? options = null)
     {
@@ -89,77 +93,153 @@ public sealed class FailSafeStateMachine
         _options = options ?? new FailSafeOptions();
     }
 
-    public FailSafeState State { get; private set; } = FailSafeState.Idle;
+    public FailSafeState State
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _state;
+            }
+        }
+    }
 
-    public FailSafeOptions Options => _options;
+    public FailSafeOptions Options
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _options;
+            }
+        }
+    }
 
-    public ThermalMode? ModeWhenTripped => _modeWhenTripped;
+    public ThermalMode? ModeWhenTripped
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _modeWhenTripped;
+            }
+        }
+    }
 
     /// <summary>剩余多久触发(已触发或未在高温中时为 null),供 UI 显示倒计时。</summary>
     public TimeSpan? TimeUntilTrip
     {
         get
         {
-            if (_tripped || _highSince is null)
+            lock (_sync)
             {
-                return null;
-            }
+                if (_tripped || _highSince is null)
+                {
+                    return null;
+                }
 
-            TimeSpan elapsed = _clock.Now - _highSince.Value;
-            TimeSpan remaining = _options.TriggerDelay - elapsed;
-            return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+                TimeSpan elapsed = _clock.Now - _highSince.Value;
+                TimeSpan remaining = _options.TriggerDelay - elapsed;
+                return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+            }
         }
     }
 
     public void Configure(FailSafeOptions options)
     {
-        _options = options ?? throw new ArgumentNullException(nameof(options));
-        Reset();
+        ArgumentNullException.ThrowIfNull(options);
+        lock (_sync)
+        {
+            _options = options;
+            ResetLocked();
+        }
     }
 
     /// <summary>开关失效保护(旧版勾选框)。关闭时清空所有计时与触发状态。</summary>
     public void SetEnabled(bool enabled)
     {
-        _options = new FailSafeOptions
+        lock (_sync)
         {
-            Enabled = enabled,
-            CpuThresholdC = _options.CpuThresholdC,
-            GpuThresholdC = _options.GpuThresholdC,
-            TriggerDelay = _options.TriggerDelay,
-            ResetDelay = _options.ResetDelay,
-            WarningMarginC = _options.WarningMarginC,
-            SensorFailureThreshold = _options.SensorFailureThreshold,
-            TripOnSensorFailure = _options.TripOnSensorFailure,
-        };
-        Reset();
+            _options = new FailSafeOptions
+            {
+                Enabled = enabled,
+                CpuThresholdC = _options.CpuThresholdC,
+                GpuThresholdC = _options.GpuThresholdC,
+                TriggerDelay = _options.TriggerDelay,
+                ResetDelay = _options.ResetDelay,
+                WarningMarginC = _options.WarningMarginC,
+                SensorFailureThreshold = _options.SensorFailureThreshold,
+                TripOnSensorFailure = _options.TripOnSensorFailure,
+            };
+            ResetLocked();
+        }
     }
 
     /// <summary>用户手动切了模式:取消「复位时恢复原模式」的承诺,避免和用户操作打架。</summary>
     public void NotifyUserModeChanged(ThermalMode mode)
     {
         _ = mode;
-        if (!_tripped)
+        lock (_sync)
         {
-            return;
+            if (_tripped)
+            {
+                _modeWhenTripped = null;
+            }
         }
-
-        _modeWhenTripped = null;
     }
 
     public void Reset()
+    {
+        lock (_sync)
+        {
+            ResetLocked();
+        }
+    }
+
+    /// <summary>
+    /// 写入 G 模式失败时回滚触发状态:否则 UI 显示「已保护」但实际模式没切。
+    /// 回滚后重新计时,高温仍在时下一轮会再次尝试写入。
+    /// </summary>
+    public void CancelTrip()
+    {
+        lock (_sync)
+        {
+            if (!_tripped)
+            {
+                return;
+            }
+
+            _tripped = false;
+            _modeWhenTripped = null;
+            _sensorFailureStreak = 0;
+            _highSince = _options.Enabled ? _clock.Now : null;
+            _lastHighAt = _clock.Now;
+            _state = FailSafeState.Idle;
+        }
+    }
+
+    private void ResetLocked()
     {
         _highSince = null;
         _lastHighAt = TimeSpan.MinValue;
         _sensorFailureStreak = 0;
         _tripped = false;
         _modeWhenTripped = null;
-        State = FailSafeState.Idle;
+        _state = FailSafeState.Idle;
     }
 
     /// <summary>
     /// 每个采样周期调用一次。<paramref name="currentMode"/> 用于记录触发前的模式。
     /// </summary>
     public FailSafeDecision Tick(SensorSample sample, ThermalMode currentMode)
+    {
+        lock (_sync)
+        {
+            return TickLocked(sample, currentMode);
+        }
+    }
+
+    private FailSafeDecision TickLocked(SensorSample sample, ThermalMode currentMode)
     {
         TimeSpan now = _clock.Now;
 
@@ -206,7 +286,7 @@ public sealed class FailSafeStateMachine
             _modeWhenTripped = null;
         }
 
-        State = _tripped
+        _state = _tripped
             ? FailSafeState.Tripped
             : IsWarning(sample)
                 ? FailSafeState.Warning
@@ -216,7 +296,7 @@ public sealed class FailSafeStateMachine
             ? sensorFailureHigh && !cpuHigh && !gpuHigh ? FailSafeReason.SensorFailure : FailSafeReason.Temperature
             : FailSafeReason.None;
 
-        return new FailSafeDecision(State, shouldTrip, shouldRestore, reason, restoreTo);
+        return new FailSafeDecision(_state, shouldTrip, shouldRestore, reason, restoreTo);
     }
 
     private bool IsWarning(SensorSample sample)

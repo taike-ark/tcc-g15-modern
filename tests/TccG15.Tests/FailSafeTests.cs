@@ -1,3 +1,5 @@
+using System.Threading;
+using System.Threading.Tasks;
 using TccG15.Core.Protocol;
 using TccG15.Core.Safety;
 using TccG15.Core.Time;
@@ -139,6 +141,40 @@ public sealed class FailSafeTests
 
         FailSafeDecision decision = machine.Tick(SensorSample.Both(50, 40), mode);
         Assert.False(decision.ShouldTrip, "isolated sensor glitches must not trip fail-safe");
+    }
+
+    [Fact]
+    public void ConcurrentConfigureAndTickDoesNotThrow()
+    {
+        var clock = new ManualClock();
+        var machine = new FailSafeStateMachine(clock);
+        bool stop = false;
+        Task writer = Task.Run(() =>
+        {
+            int i = 0;
+            while (!Volatile.Read(ref stop))
+            {
+                machine.Configure(new FailSafeOptions
+                {
+                    CpuThresholdC = 90,
+                    TriggerDelay = TimeSpan.FromSeconds(2),
+                });
+                machine.SetEnabled(i % 3 != 0);
+                machine.NotifyUserModeChanged(ThermalMode.Balanced);
+                i++;
+            }
+        });
+
+        for (int i = 0; i < 3000; i++)
+        {
+            machine.Tick(new SensorSample(95, 60), ThermalMode.Balanced);
+            clock.AdvanceSeconds(1);
+        }
+
+        Volatile.Write(ref stop, true);
+        writer.Wait();
+
+        Assert.True(Enum.IsDefined(machine.State));
     }
 
     [Fact]

@@ -16,6 +16,9 @@ internal sealed class CliOptions
     /// <summary>明确要求只读启动,不尝试自动提权。</summary>
     public bool NoElevate { get; private init; }
 
+    /// <summary>忽略风扇拓扑缓存,强制重新扫描。</summary>
+    public bool RescanFans { get; private init; }
+
     public bool Simulate { get; private init; }
 
     /// <summary>安全模式:只读,不写模式/占空比(排查「是不是软件把风扇搞坏了」)。</summary>
@@ -40,6 +43,7 @@ internal sealed class CliOptions
           --minimized              启动后直接驻留托盘(旧版兼容)
           --autostart              由开机自启任务拉起(权限日志用)
           --no-elevate             不自动请求管理员权限(只读运行)
+          --rescan-fans            忽略风扇拓扑缓存,重新扫描
           --elevated               内部标记:已经提权,避免重复弹 UAC
           --simulate               使用模拟硬件通道(无 Dell 机器也能演示/开发 UI)
           --safe-mode              安全模式:只读,不切换模式、不写风扇
@@ -56,6 +60,7 @@ internal sealed class CliOptions
         bool autostart = false;
         bool elevated = false;
         bool noElevate = false;
+        bool rescanFans = false;
         bool simulate = false;
         bool safeMode = false;
         bool diagnostics = false;
@@ -82,6 +87,9 @@ internal sealed class CliOptions
                     break;
                 case "--elevated":
                     elevated = true;
+                    break;
+                case "--rescan-fans":
+                    rescanFans = true;
                     break;
                 case "--simulate":
                 case "--sim":
@@ -138,6 +146,7 @@ internal sealed class CliOptions
             Autostart = autostart,
             Elevated = elevated,
             NoElevate = noElevate,
+            RescanFans = rescanFans,
             Simulate = simulate,
             SafeMode = safeMode,
             Diagnostics = diagnostics,

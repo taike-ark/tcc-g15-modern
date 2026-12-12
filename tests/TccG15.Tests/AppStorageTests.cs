@@ -1,7 +1,9 @@
-﻿using TccG15.App.Diagnostics;
+using TccG15.App.Devices;
+using TccG15.App.Diagnostics;
 using TccG15.App.Lifecycle;
 using TccG15.App.Settings;
 using TccG15.App.Startup;
+using TccG15.Core.Devices;
 using TccG15.Core.Settings;
 
 namespace TccG15.Tests;
@@ -226,6 +228,34 @@ public sealed class AppStorageTests
     public void AutostartRejectsNonExePath()
     {
         Assert.Throws<ArgumentException>(() => AutostartTask.BuildTaskXml(@"C:\tools\python.exe\script.py"));
+    }
+
+    [Fact]
+    public void FanTopologyStoreRoundTrips()
+    {
+        string dir = TempDir();
+        try
+        {
+            string path = Path.Combine(dir, "fans.json");
+            var entries = new[]
+            {
+                new FanTopologyEntry(50, new[] { 1 }),
+                new FanTopologyEntry(51, new[] { 6 }),
+            };
+
+            FanTopologyStore.Save(path, entries);
+            IReadOnlyList<FanTopologyEntry>? loaded = FanTopologyStore.TryLoad(path);
+
+            Assert.NotNull(loaded);
+            Assert.Equal(2, loaded!.Count);
+            Assert.Equal(50, loaded[0].FanId);
+            Assert.Equal(1, loaded[0].SensorIds[0]);
+            Assert.Equal(6, loaded[1].SensorIds[0]);
+        }
+        finally
+        {
+            Cleanup(dir);
+        }
     }
 
     [Fact]

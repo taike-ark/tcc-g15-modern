@@ -66,6 +66,27 @@ public sealed class DiscoveryTests
     }
 
     [Fact]
+    public void TopologyCacheRestoresRolesAndValidates()
+    {
+        var channel = new SimulatedAwccChannel();
+        AwccDevice device = CreateDevice(channel);
+        IReadOnlyList<FanDescriptor> fans = FanDiscovery.Discover(device);
+        IReadOnlyList<FanTopologyEntry> entries = FanTopologyCache.Capture(fans);
+
+        Assert.True(FanTopologyCache.Matches(device, entries));
+        IReadOnlyList<FanDescriptor> restored = FanTopologyCache.Restore(entries);
+        Assert.Equal(FanRole.Cpu, restored[0].Role);
+        Assert.Equal(FanRole.Gpu, restored[1].Role);
+
+        var stale = new[]
+        {
+            new FanTopologyEntry(50, new[] { 6 }),
+            new FanTopologyEntry(51, new[] { 1 }),
+        };
+        Assert.False(FanTopologyCache.Matches(device, stale));
+    }
+
+    [Fact]
     public void UnknownFanIdUsesSensorOnly()
     {
         var channel = new SimulatedAwccChannel();
