@@ -104,7 +104,8 @@ public static class AutostartTask
 
         try
         {
-            return RunSchtasks($"/create /xml \"{xmlPath}\" /tn \"{TaskName}\" /f", out output) && output.Trim() == "SUCCESS";
+            // schtasks 的成功提示是本地化的(中文“成功: 成功创建计划任务…”),不能拿 "SUCCESS" 比较;只看退出码。
+            return RunSchtasks($"/create /xml \"{xmlPath}\" /tn \"{TaskName}\" /f", out output);
         }
         finally
         {
