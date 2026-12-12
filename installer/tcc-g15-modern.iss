@@ -7,7 +7,9 @@
 ;  - 卸载时清理自启任务,并询问是否保留 %APPDATA%\TccG15Modern 配置。
 
 #define MyAppName "TCC-G15 Modern"
-#define MyAppVersion "3.1.1"
+#ifndef MyAppVersion
+#define MyAppVersion "3.2.0"
+#endif
 #define MyAppPublisher "TCC-G15 Modern"
 #define MyAppURL "https://github.com/AlexIII/tcc-g15"
 #define MyAppExeName "TccG15.exe"

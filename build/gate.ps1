@@ -13,12 +13,27 @@
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
-$csc = 'C:\Program Files\dotnet\sdk\11.0.100\Roslyn\bincore\csc.dll'
-$refPack = 'C:\Program Files\dotnet\packs\Microsoft.NETCore.App.Ref\8.0.34\ref\net8.0'
-$outDir = Join-Path $root 'build\gate-out'
 
-if (-not (Test-Path $csc)) { throw "csc not found: $csc" }
-if (-not (Test-Path $refPack)) { throw "reference pack not found: $refPack" }
+# 动态探测 SDK / 参考包:SDK 小版本会随更新变化,不能写死路径。
+$dotnetRoot = if ($env:DOTNET_ROOT) { $env:DOTNET_ROOT } else { 'C:\Program Files\dotnet' }
+$csc = Get-ChildItem (Join-Path $dotnetRoot 'sdk') -Directory -ErrorAction SilentlyContinue |
+    Sort-Object Name -Descending |
+    ForEach-Object { Join-Path $_.FullName 'Roslyn\bincore\csc.dll' } |
+    Where-Object { Test-Path $_ } |
+    Select-Object -First 1
+if (-not $csc) { throw "未找到 Roslyn 编译器(检查 $dotnetRoot\sdk)" }
+
+$refPack = Get-ChildItem (Join-Path $dotnetRoot 'packs\Microsoft.NETCore.App.Ref') -Directory -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -like '8.*' } |
+    Sort-Object Name -Descending |
+    ForEach-Object { Join-Path $_.FullName 'ref\net8.0' } |
+    Where-Object { Test-Path $_ } |
+    Select-Object -First 1
+if (-not $refPack) { throw "未找到 net8.0 参考包(检查 $dotnetRoot\packs)" }
+
+$outDir = Join-Path $root 'build\gate-out'
+Write-Host ("csc: {0}" -f $csc)
+Write-Host ("ref: {0}" -f $refPack)
 
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 

@@ -80,6 +80,50 @@ foreach ($file in Get-ChildItem $corePath -Recurse -Filter *.cs) {
 }
 Write-Check '分层:Core 不引用 UI/WMI/注册表' ($coreBadUsings.Count -eq 0) ($coreBadUsings -join ', ')
 
+# ── 版本单一来源:AppHost 不得自带 <Version> ─────────────────────
+$appHostProj = Join-Path $root 'src\TccG15.AppHost\TccG15.AppHost.csproj'
+$propsPath = Join-Path $root 'Directory.Build.props'
+$propsText = Read-TextFile $propsPath
+$hasCentralVersion = $propsText -match '<Version>[^<]+</Version>'
+$appHostText = Read-TextFile $appHostProj
+$appHostHasVersion = $appHostText -match '<Version>'
+Write-Check '版本单一来源(props 有版本,AppHost 不覆盖)' ($hasCentralVersion -and -not $appHostHasVersion) 'AppHost 不应写 <Version>,统一放 Directory.Build.props'
+
+# ── 工程依赖矩阵(编译期约束,不靠 using 字符串) ─────────────
+function Get-ProjectReferences([string]$projectPath) {
+    $text = Read-TextFile $projectPath
+    return [regex]::Matches($text, '<ProjectReference\s+Include="([^"]+)"') | ForEach-Object { $_.Groups[1].Value }
+}
+$coreProj = Join-Path $root 'src\TccG15.Core\TccG15.Core.csproj'
+$uiProj = Join-Path $root 'src\TccG15.Ui\TccG15.Ui.csproj'
+$appProj = Join-Path $root 'src\TccG15.App\TccG15.App.csproj'
+$coreRefs = @(Get-ProjectReferences $coreProj)
+$uiRefs = @(Get-ProjectReferences $uiProj)
+$appRefs = @(Get-ProjectReferences $appProj)
+$coreText = Read-TextFile $coreProj
+$matrixOk =
+    ($coreRefs.Count -eq 0) -and
+    ($coreText -notmatch '<UseWPF>|<UseWindowsForms>') -and
+    ($uiRefs.Count -eq 1 -and $uiRefs[0] -match 'TccG15\.Core') -and
+    ($appRefs.Count -ge 1 -and (@($appRefs | Where-Object { $_ -notmatch 'TccG15\.(Core|Hardware)' }).Count -eq 0))
+Write-Check '工程依赖矩阵(Core 零引用/UI 仅 Core/App 仅 Core)' $matrixOk ("coreRefs=$($coreRefs.Count) uiRefs=$($uiRefs.Count) appRefs=$($appRefs.Count)")
+
+# ── IShellHost 契约:真实实现与设计时伪实现都必须覆盖全部成员 ──
+$ifacePath = Join-Path $root 'src\TccG15.Ui\IShellHost.cs'
+$ifaceText = Read-TextFile $ifacePath
+$memberNames = [regex]::Matches($ifaceText,
+    '(?m)^\s{4}(?:void|bool|string\?|string|int|AppSettings|DiagnosticsModel|ShellViewModel)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:\(|\{)') |
+    ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
+$hostFiles = @(Get-ChildItem (Join-Path $root 'src\TccG15.AppHost') -Filter 'HostRuntime*.cs')
+$hostText = ($hostFiles | ForEach-Object { Read-TextFile $_.FullName }) -join "`n"
+$designText = Read-TextFile (Join-Path $root 'src\TccG15.Ui\DesignData.cs')
+$missingMembers = @()
+foreach ($name in $memberNames) {
+    if ($hostText -notmatch ('\b' + [regex]::Escape($name) + '\b')) { $missingMembers += ('HostRuntime.' + $name) }
+    if ($designText -notmatch ('\b' + [regex]::Escape($name) + '\b')) { $missingMembers += ('DesignData.' + $name) }
+}
+Write-Check 'IShellHost 契约(真实+设计时实现)' ($memberNames.Count -gt 10 -and $missingMembers.Count -eq 0) ($missingMembers -join ', ')
+
 # ── 采样路径禁止分配:Session/History 关键文件里不能出现 new List/LINQ ──
 $samplingFiles = @(
     (Join-Path $root 'src\TccG15.Core\Session\ThermalSession.cs'),

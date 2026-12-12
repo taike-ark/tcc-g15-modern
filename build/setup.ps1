@@ -43,8 +43,14 @@ if (-not $Iscc -or -not (Test-Path $Iscc)) {
     exit 1
 }
 
+# 版本单一来源:Directory.Build.props
+$propsPath = Join-Path $root 'Directory.Build.props'
+$match = [regex]::Match((Get-Content -Raw -Encoding UTF8 $propsPath), '<Version>([^<]+)</Version>')
+if (-not $match.Success) { throw "Directory.Build.props 缺少 <Version>" }
+$version = $match.Groups[1].Value.Trim()
+
 Write-Host "使用编译器:$Iscc"
-& $Iscc $iss
+& $Iscc "/DMyAppVersion=$version" $iss
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup 编译失败(exit $LASTEXITCODE)" }
 
 $setup = Get-ChildItem (Join-Path $root 'dist') -Filter 'tcc-g15-modern-setup-*.exe' |

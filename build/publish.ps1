@@ -18,13 +18,21 @@ param(
     [string]$Configuration = 'Release',
     [string]$Output = 'dist',
     [string]$Runtime = 'win-x64',
-    [string]$Version = '3.1.1',
+    [string]$Version = '',
     [switch]$Zip,
     [switch]$SelfContained
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+
+# 单一版本来源:Directory.Build.props;调用方仍可用 -Version 覆盖。
+if (-not $Version) {
+    $propsPath = Join-Path $root 'Directory.Build.props'
+    $match = [regex]::Match((Get-Content -Raw -Encoding UTF8 $propsPath), '<Version>([^<]+)</Version>')
+    if (-not $match.Success) { throw "Directory.Build.props 缺少 <Version>" }
+    $Version = $match.Groups[1].Value.Trim()
+}
 $project = Join-Path $root 'src\TccG15.AppHost\TccG15.AppHost.csproj'
 $appDir = Join-Path $root (Join-Path $Output 'app')
 
@@ -54,8 +62,11 @@ Write-Host '== 3/4 复制文档与许可证 =='
 $docsDir = Join-Path $appDir 'docs'
 New-Item -ItemType Directory -Force -Path $docsDir | Out-Null
 Copy-Item (Join-Path $root 'README.md') (Join-Path $appDir 'README.md') -Force
-$license = Join-Path $root '_source\tcc-g15-master\LICENSE'
-if (Test-Path $license) { Copy-Item $license (Join-Path $appDir 'LICENSE') -Force }
+$license = Join-Path $root 'LICENSE'
+if (-not (Test-Path $license)) { throw "仓库根目录缺少 LICENSE(GPL-3.0)" }
+Copy-Item $license (Join-Path $appDir 'LICENSE') -Force
+$notice = Join-Path $root 'NOTICE.md'
+if (Test-Path $notice) { Copy-Item $notice (Join-Path $appDir 'NOTICE.md') -Force }
 $readme59 = Join-Path $root 'docs\09-真机探测指引.md'
 if (Test-Path $readme59) { Copy-Item $readme59 (Join-Path $docsDir '09-真机探测指引.md') -Force }
 
