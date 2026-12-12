@@ -70,7 +70,7 @@
                                 Motion="{Binding MotionEnabled}" />
 
         <!-- ── 标题栏(玻璃) ───────────────────────────────────── -->
-        <controls:GlassSurface Grid.Row="0" CornerRadius="0" Padding="0" LiftOnHover="False"
+        <controls:GlassSurface Grid.Row="0" CornerRadius="0" Padding="0" LiftOnHover="False" SolidBackground="{DynamicResource SidebarBg}"
                                TintOpacity="0.85" ReflectionOpacity="0.28" ShowGlow="False">
             <Grid>
                 <Grid.ColumnDefinitions>
@@ -124,7 +124,7 @@
             </Grid.ColumnDefinitions>
 
             <!-- 侧栏(玻璃 + 粘性导航 + 弹簧指示块) -->
-            <controls:GlassSurface x:Name="Sidebar" Grid.Column="0" Width="220" CornerRadius="0" Padding="0" LiftOnHover="False"
+            <controls:GlassSurface x:Name="Sidebar" Grid.Column="0" Width="220" CornerRadius="0" Padding="0" LiftOnHover="False" SolidBackground="{DynamicResource SidebarBg}"
                                    TintOpacity="0.55" ReflectionOpacity="0.3" ShowGlow="False"
                                    VerticalAlignment="Stretch">
                 <Grid>
@@ -241,7 +241,7 @@
                 <!-- 粘性顶部条：标题 + 全局模式分段(不随页面滚动) -->
                 <Grid Grid.Row="0" Margin="0,0,0,16">
                     <TextBlock Text="{Binding PageTitle}" Style="{StaticResource Text.H1}" VerticalAlignment="Center" />
-                    <controls:GlassSurface HorizontalAlignment="Right" VerticalAlignment="Center" LiftOnHover="False"
+                    <controls:GlassSurface HorizontalAlignment="Right" VerticalAlignment="Center" LiftOnHover="False" SolidBackground="{DynamicResource CardBg}"
                                            CornerRadius="{StaticResource Radius.Control}" Padding="2"
                                            TintOpacity="0.55" ReflectionOpacity="0.25" ShowGlow="False">
                         <StackPanel Orientation="Horizontal">
@@ -275,7 +275,7 @@
                         <Grid.RenderTransform>
                             <TranslateTransform x:Name="FabTranslate" />
                         </Grid.RenderTransform>
-                        <controls:GlassSurface Width="50" Height="50" CornerRadius="{StaticResource Radius.Pill}" Padding="0"
+                        <controls:GlassSurface Width="50" Height="50" CornerRadius="{StaticResource Radius.Pill}" Padding="0" SolidBackground="{DynamicResource AccentSoft}"
                                                TintOpacity="0.8" ReflectionOpacity="0.35" ShowGlow="True"
                                                GlowLevel="0.26" GlowBrush="{Binding FabGlow}">
                             <Button x:Name="FabButton" Style="{StaticResource FabButton}"
@@ -291,7 +291,7 @@
         </Grid>
 
         <!-- ── 状态栏(玻璃) ──────────────────────────────────── -->
-        <controls:GlassSurface Grid.Row="2" CornerRadius="0" Padding="0" LiftOnHover="False"
+        <controls:GlassSurface Grid.Row="2" CornerRadius="0" Padding="0" LiftOnHover="False" SolidBackground="{DynamicResource SidebarBg}"
                                TintOpacity="0.75" ReflectionOpacity="0.2" ShowGlow="False">
             <Grid Margin="16,0">
                 <TextBlock Text="{Binding StatusLeft}" Style="{StaticResource Text.Caption}"

@@ -39,18 +39,18 @@ public sealed class SettingsTests
     }
 
     [Fact]
-    public void GlassAndMotionDefaultOnAndRoundTrip()
+    public void GlassDefaultsOffAndRoundTrips()
     {
         var defaults = new AppSettings();
-        Assert.True(defaults.GlassEnabled, "glass should default on");
+        Assert.False(defaults.GlassEnabled, "glass should default off for performance");
         Assert.True(defaults.MotionEnabled, "motion should default on");
 
-        var custom = defaults with { GlassEnabled = false, MotionEnabled = false };
-        Assert.False(custom.GlassEnabled);
+        var custom = defaults with { GlassEnabled = true, MotionEnabled = false };
+        Assert.True(custom.GlassEnabled);
         Assert.False(custom.MotionEnabled);
 
         SettingsNormalizationResult normalized = SettingsNormalizer.Normalize(custom);
-        Assert.False(normalized.Settings.GlassEnabled);
+        Assert.True(normalized.Settings.GlassEnabled);
         Assert.False(normalized.Settings.MotionEnabled);
     }
 

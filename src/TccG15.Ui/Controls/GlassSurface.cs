@@ -34,6 +34,14 @@ public sealed class GlassSurface : Border
         nameof(ShowGlow), typeof(bool), typeof(GlassSurface),
         new FrameworkPropertyMetadata(true, FrameworkPropertyMetadataOptions.AffectsRender));
 
+    public static readonly DependencyProperty SolidBackgroundProperty = DependencyProperty.Register(
+        nameof(SolidBackground), typeof(Brush), typeof(GlassSurface),
+        new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
+
+    public static readonly DependencyProperty SolidBorderProperty = DependencyProperty.Register(
+        nameof(SolidBorder), typeof(Brush), typeof(GlassSurface),
+        new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
+
     public static readonly DependencyProperty LiftOnHoverProperty = DependencyProperty.Register(
         nameof(LiftOnHover), typeof(bool), typeof(GlassSurface),
         new FrameworkPropertyMetadata(true, FrameworkPropertyMetadataOptions.AffectsRender));
@@ -89,6 +97,20 @@ public sealed class GlassSurface : Border
         set => SetValue(ShowGlowProperty, value);
     }
 
+    /// <summary>玻璃关闭时的实色背景(默认 CardBg)。</summary>
+    public Brush? SolidBackground
+    {
+        get => (Brush?)GetValue(SolidBackgroundProperty);
+        set => SetValue(SolidBackgroundProperty, value);
+    }
+
+    /// <summary>玻璃关闭时的边框色(默认 Stroke)。</summary>
+    public Brush? SolidBorder
+    {
+        get => (Brush?)GetValue(SolidBorderProperty);
+        set => SetValue(SolidBorderProperty, value);
+    }
+
     /// <summary>悬停时是否抬升。外壳(标题栏/侧栏/状态栏)关掉，避免整条导航移动。</summary>
     public bool LiftOnHover
     {
@@ -130,9 +152,15 @@ public sealed class GlassSurface : Border
 
         var rect = new Rect(0, 0, width, height);
         double radius = Math.Max(0, CornerRadius.TopLeft);
-        RectangleGeometry clip = PaintCache.Clip(width, height, radius);
 
-        bool glass = EnableGlass();
+        if (!EnableGlass())
+        {
+            DrawSolid(drawingContext, rect, radius);
+            return;
+        }
+
+        RectangleGeometry clip = PaintCache.Clip(width, height, radius);
+        bool glass = true;
         ImageBrush? backdropBrush = glass ? GetBackdropBrush(rect) : null;
 
         drawingContext.PushClip(clip);
@@ -162,6 +190,22 @@ public sealed class GlassSurface : Border
         if (ShowGlow)
         {
             DrawGlow(drawingContext, rect, radius);
+        }
+    }
+
+    /// <summary>玻璃关闭时的廉价路径:实色圆角 + 1px 边框,不做渐变/发光/反射。</summary>
+    private void DrawSolid(DrawingContext dc, Rect rect, double radius)
+    {
+        Brush background = SolidBackground ?? ThemeBrushes.Get("CardBg");
+        dc.DrawRoundedRectangle(background, null, rect, radius, radius);
+
+        Brush border = SolidBorder ?? ThemeBrushes.Get("Stroke");
+        if (border is not null)
+        {
+            var pen = new Pen(border, 1);
+            pen.Freeze();
+            dc.DrawRoundedRectangle(null, pen, new Rect(rect.Left + 0.5, rect.Top + 0.5,
+                Math.Max(0, rect.Width - 1), Math.Max(0, rect.Height - 1)), radius, radius);
         }
     }
 
@@ -488,6 +532,11 @@ public sealed class GlassSurface : Border
 
     private void OnMouseEnter(object sender, MouseEventArgs e)
     {
+        if (!EnableGlass())
+        {
+            return;
+        }
+
         if (!MotionAllowed())
         {
             SetGlow(0.9);
@@ -515,6 +564,11 @@ public sealed class GlassSurface : Border
 
     private void OnMouseLeave(object sender, MouseEventArgs e)
     {
+        if (!EnableGlass())
+        {
+            return;
+        }
+
         SetGlow(0.22);
         if (MotionAllowed() && LiftOnHover)
         {
@@ -562,6 +616,9 @@ public sealed class GlassSurface : Border
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
-        Pointer = e.GetPosition(this);
+        if (EnableGlass())
+        {
+            Pointer = e.GetPosition(this);
+        }
     }
 }

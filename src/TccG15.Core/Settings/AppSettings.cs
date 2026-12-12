@@ -72,7 +72,7 @@ public sealed record AppSettings
     public bool HotKeyEnabled { get; init; } = true;
 
     /// <summary>玻璃拟态外观(背景模糊/折射/边缘光);关闭后回退为实色卡片。</summary>
-    public bool GlassEnabled { get; init; } = true;
+    public bool GlassEnabled { get; init; } = false;
 
     /// <summary>界面动效(弹簧过渡/滑入/悬浮);关闭后即时切换,尊重「减少动画」。</summary>
     public bool MotionEnabled { get; init; } = true;

@@ -39,6 +39,7 @@ public sealed class AwccDevice
     private long _failures;
     private TimeSpan _lastProbeAt = TimeSpan.MinValue;
     private bool? _usttBalancedWorks;
+    private readonly HashSet<int> _unsupportedPercentFans = new();
     private ChannelHealth _health = ChannelHealth.Unknown;
     private string? _lastError;
 
@@ -132,8 +133,30 @@ public sealed class AwccDevice
             return null;
         }
 
+        // selector 6 在本机恒为不支持(-2)。记住这个结论,后续不再每 tick 白调两次 WMI。
+        lock (_gate)
+        {
+            if (_unsupportedPercentFans.Contains(fanId))
+            {
+                return null;
+            }
+        }
+
         int? value = ReadValue(AwccMethod.ThermalInformation, AwccArg.FanRpmPercent(fanId));
-        return value is int percent and >= 0 ? percent : null;
+        if (value is int percent and >= 0)
+        {
+            return percent;
+        }
+
+        lock (_gate)
+        {
+            if (_health == ChannelHealth.Ok)
+            {
+                _unsupportedPercentFans.Add(fanId);
+            }
+        }
+
+        return null;
     }
 
     /// <summary>读风扇关联传感器数量。</summary>

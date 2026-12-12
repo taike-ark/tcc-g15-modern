@@ -284,9 +284,11 @@
         <Setter Property="ShowGlow" Value="True" />
         <Setter Property="GlowLevel" Value="0.22" />
         <Setter Property="GlowBrush" Value="{DynamicResource GlassGlow}" />
+        <Setter Property="SolidBackground" Value="{DynamicResource CardBg}" />
     </Style>
 
     <Style x:Key="GlassCardInset" TargetType="controls:GlassSurface">
+        <Setter Property="SolidBackground" Value="{DynamicResource CardInsetBg}" />
         <Setter Property="CornerRadius" Value="{StaticResource Radius.Inset}" />
         <Setter Property="Padding" Value="14" />
         <Setter Property="TintOpacity" Value="0.5" />
