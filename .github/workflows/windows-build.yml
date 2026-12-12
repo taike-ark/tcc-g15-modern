@@ -1,0 +1,31 @@
+name: windows-build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      # 全解决方案构建(包含 UI 与 AppHost,这是离线 csc 门禁覆盖不到的部分)
+      - name: Build all projects
+        run: dotnet build src/TccG15.AppHost/TccG15.AppHost.csproj -c Release
+
+      - name: Build tests
+        run: dotnet build tests/TccG15.Tests/TccG15.Tests.csproj -c Release
+
+      # 离线门禁:语法/静态检查 + 129 项测试
+      - name: Gate
+        shell: powershell
+        run: .\build\gate.ps1 -Run
+
+      - name: Unit tests
+        run: dotnet run --project tests/TccG15.Tests/TccG15.Tests.csproj -c Release

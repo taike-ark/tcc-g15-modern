@@ -24,7 +24,7 @@ internal sealed class TrayService : IDisposable
     private readonly Forms.ToolStripMenuItem _simulateItem;
 
     private IntPtr _iconHandle = IntPtr.Zero;
-    private int _renderedTemperature = int.MinValue;
+    private int? _renderedTemperature = int.MinValue;
     private ThermalMode _renderedMode = (ThermalMode)255;
     private bool _renderedLight;
     private string? _lastCpuText;
@@ -171,7 +171,7 @@ internal sealed class TrayService : IDisposable
             }
         }
 
-        int digit = cpuTemp ?? 0;
+        int? digit = cpuTemp;
         bool light = lightTaskbar;
         if (digit == _renderedTemperature && mode == _renderedMode && light == _renderedLight)
         {

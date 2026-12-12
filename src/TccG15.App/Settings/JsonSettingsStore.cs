@@ -20,7 +20,7 @@ public sealed class JsonSettingsStore : ISettingsStore
         DefaultIgnoreCondition = JsonIgnoreCondition.Never,
         // 中文(曲线预设名等)按原样输出,而不是 \uXXXX:配置文件是给人看/手改的。
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
-        Converters = { new JsonStringEnumConverter() },
+        Converters = { new ThemePreferenceConverter(), new JsonStringEnumConverter() },
     };
 
     private readonly string _path;

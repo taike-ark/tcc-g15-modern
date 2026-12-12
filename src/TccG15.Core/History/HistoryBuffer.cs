@@ -49,8 +49,11 @@ public sealed class HistoryBuffer
 
     public void Clear()
     {
-        _head = 0;
-        _count = 0;
+        lock (_sync)
+        {
+            _head = 0;
+            _count = 0;
+        }
     }
 
     public void Add(in HistorySample sample)
@@ -92,8 +95,7 @@ public sealed class HistoryBuffer
     }
 
     /// <summary>
-    /// 取最近 <paramref name="max"/> 个点(时间升序)。**调用方负责线程安全**:
-    /// 采样线程在 <c>Tick</c> 之后调用它再交给 UI 线程,避免边写边读。
+    /// 取最近 <paramref name="max"/> 个点(时间升序)。内部加锁,采样线程与 UI 线程可并发调用。
     /// </summary>
     public HistorySample[] Recent(int max)
     {

@@ -8,10 +8,10 @@
 
 #define MyAppName "TCC-G15 Modern"
 #ifndef MyAppVersion
-#define MyAppVersion "3.2.3"
+#define MyAppVersion "3.3.0"
 #endif
 #define MyAppPublisher "TCC-G15 Modern"
-#define MyAppURL "https://github.com/AlexIII/tcc-g15"
+#define MyAppURL "https://github.com/taike-ark/tcc-g15-modern"
 #define MyAppExeName "TccG15.exe"
 #define AppSourceDir "..\dist\app"
 ; 默认要求管理员(写 Program Files);ISCC /DMyPrivileges=lowest 可编译出仅用于自动化安装测试的低权限版本。

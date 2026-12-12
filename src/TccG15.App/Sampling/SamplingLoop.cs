@@ -1,4 +1,4 @@
-﻿using TccG15.Core.Session;
+using TccG15.Core.Session;
 using TccG15.Core.Time;
 
 namespace TccG15.App.Sampling;
@@ -137,6 +137,10 @@ public sealed class SamplingLoop : IDisposable
                 TickOnce();
             }
         }
+        catch (ObjectDisposedException)
+        {
+            // Dispose 与卡住的线程竞争:安全退出,不再访问已释放的事件。
+        }
         finally
         {
             Interlocked.Exchange(ref _running, 0);
@@ -165,6 +169,11 @@ public sealed class SamplingLoop : IDisposable
 
         Stop();
         _disposed = true;
-        _stopped.Dispose();
+        // Join 超时说明后台线程可能仍卡在 COM 调用里;此时释放事件会让 Wait() 抛
+        // ObjectDisposedException。宁可让这个事件随进程退出,也不要把进程带走。
+        if (!_thread.IsAlive)
+        {
+            _stopped.Dispose();
+        }
     }
 }

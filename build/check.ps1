@@ -89,6 +89,12 @@ $appHostText = Read-TextFile $appHostProj
 $appHostHasVersion = $appHostText -match '<Version>'
 Write-Check '版本单一来源(props 有版本,AppHost 不覆盖)' ($hasCentralVersion -and -not $appHostHasVersion) 'AppHost 不应写 <Version>,统一放 Directory.Build.props'
 
+# ── 安装脚本的版本回退必须与 props 一致(实际构建会用 /DMyAppVersion 覆盖) ──
+$propsVersion = [regex]::Match($propsText, '<Version>([^<]+)</Version>').Groups[1].Value.Trim()
+$issText = Read-TextFile (Join-Path $root 'installer\tcc-g15-modern.iss')
+$issVersion = [regex]::Match($issText, '#define\s+MyAppVersion\s+"([^"]+)"').Groups[1].Value.Trim()
+Write-Check '版本:props 与 iss 回退一致' ($propsVersion -ne '' -and $propsVersion -eq $issVersion) ("props=$propsVersion iss=$issVersion")
+
 # ── 工程依赖矩阵(编译期约束,不靠 using 字符串) ─────────────
 function Get-ProjectReferences([string]$projectPath) {
     $text = Read-TextFile $projectPath

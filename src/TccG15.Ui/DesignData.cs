@@ -24,6 +24,7 @@ public static class DesignData
         shell.SetFanSensors(1, 1);
         shell.SetGpuName("RTX 3050 Ti");
         shell.SetCpuName("i5-10200H");
+        shell.SetDeviceInfo("Dell G15 5510", "1.43.0");
 
         IReadOnlyList<HistorySample> history = BuildHistory(host.Settings);
         ThermalSnapshot snapshot = new(

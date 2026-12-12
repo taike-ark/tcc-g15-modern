@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
+using Microsoft.Win32;
 using System.Windows;
 using System.Windows.Threading;
 using TccG15.App.Diagnostics;
@@ -125,6 +126,29 @@ internal sealed partial class HostRuntime
     }
 
 
+    private static (string? Device, string? Bios) ReadSystemIdentity()
+    {
+        try
+        {
+            using RegistryKey? key = Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\BIOS");
+            if (key is null)
+            {
+                return (null, null);
+            }
+
+            string? manufacturer = key.GetValue("SystemManufacturer") as string;
+            string? product = key.GetValue("SystemProductName") as string;
+            string? bios = key.GetValue("BIOSVersion") as string;
+            string device = string.Join(' ', new[] { manufacturer, product }
+                .Where(part => !string.IsNullOrWhiteSpace(part))).Trim();
+            return (device.Length == 0 ? null : device, string.IsNullOrWhiteSpace(bios) ? null : bios);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or IOException)
+        {
+            return (null, null);
+        }
+    }
+
     private static string? ShortGpuName(string? name)
     {
         if (string.IsNullOrWhiteSpace(name))
@@ -182,6 +206,7 @@ internal sealed partial class HostRuntime
         builder.AppendLine();
         builder.AppendLine($"- 时间:{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz}");
         builder.AppendLine($"- 版本:{GetType().Assembly.GetName().Version?.ToString(3) ?? "0.0.0"} · 模拟:{_usingSimulator} · 安全模式:{_safeMode}");
+        builder.AppendLine($"- 机型:{_viewModel?.DeviceText ?? "未知"} · {_viewModel?.BiosText ?? "BIOS 未知"}");
         builder.AppendLine($"- CPU/GPU:{FormatTemperature(snapshot.CpuC)} / {FormatTemperature(snapshot.GpuC)}");
         builder.AppendLine($"- 模式:{ThermalModes.ToLegacyName(snapshot.Mode)} · 失效保护:{snapshot.FailSafeState}");
         builder.AppendLine();

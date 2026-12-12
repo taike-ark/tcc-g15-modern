@@ -28,6 +28,8 @@ public sealed class ThermalSession
     private readonly object _sync = new();
 
     private ThermalSnapshot _latest = ThermalSnapshot.Empty;
+    private bool _restorePending;
+    private ThermalMode _restoreTarget = ThermalMode.Balanced;
     private long _sequence;
     private int _consecutiveErrors;
     private int _cpuSpeed;
@@ -70,17 +72,7 @@ public sealed class ThermalSession
     public FanSpeedWriter FanWriter => _fanWriter;
 
     /// <summary>最近一次快照。UI 线程读它,加锁成本可忽略(1 Hz 写入)。</summary>
-    public ThermalSnapshot Latest
-    {
-        get
-        {
-            lock (_sync)
-            {
-                return _latest;
-            }
-        }
-    }
-
+    /// <summary>连续采样异常次数(宿主用于状态栏/诊断,而不是静默吞掉)。</summary>
     public int ConsecutiveErrors
     {
         get
@@ -88,6 +80,29 @@ public sealed class ThermalSession
             lock (_sync)
             {
                 return _consecutiveErrors;
+            }
+        }
+    }
+
+    /// <summary>通道不可用期间有待写回的目标模式。</summary>
+    public bool RestorePending
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _restorePending;
+            }
+        }
+    }
+
+    public ThermalSnapshot Latest
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _latest;
             }
         }
     }
@@ -137,10 +152,25 @@ public sealed class ThermalSession
             bool deviceUsable = _device.Health is ChannelHealth.Ok or ChannelHealth.Degraded;
             if (deviceUsable)
             {
+                // 通道恢复:把「不可用期间 UI 仍显示的模式」写回硬件,消除界面与设备脱节。
+                if (_restorePending && _modeController.TryApplyMode(_restoreTarget))
+                {
+                    lock (_sync)
+                    {
+                        _restorePending = false;
+                    }
+                }
+
                 failSafe = _failSafe.Tick(new SensorSample(cpuTemp, gpuTemp), mode);
             }
             else
             {
+                lock (_sync)
+                {
+                    _restorePending = true;
+                    _restoreTarget = _modeController.CurrentMode;
+                }
+
                 _failSafe.Reset();
                 failSafe = new FailSafeDecision(FailSafeState.Idle, false, false, FailSafeReason.None, null);
             }

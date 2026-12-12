@@ -64,12 +64,14 @@ internal sealed partial class HostRuntime : IShellHost, IModeController, IDispos
     private Shell? _shell;
     private ShellViewModel? _viewModel;
 
-    private ThermalSnapshot _pendingSnapshot;
+    private ThermalSnapshot _pendingSnapshot = ThermalSnapshot.Empty;
+    private int _snapshotSequence;
     private IReadOnlyList<HistorySample> _pendingHistory = Array.Empty<HistorySample>();
     private int _uiQueued;
     private long _perfLastLog = System.Diagnostics.Stopwatch.GetTimestamp();
 
     private int _errorBurst;
+    private bool _lastRestorePending;
     private int _sampleLogIndex;
     private static readonly int[] SampleLogTicks = [3, 10, 20];
     private TimeSpan _lastErrorLogAt = TimeSpan.MinValue;
@@ -222,6 +224,29 @@ internal sealed partial class HostRuntime : IShellHost, IModeController, IDispos
         }
 
         _settings = loaded;
+    }
+
+    private AppSettings ClampWindowToScreen(AppSettings settings)
+    {
+        if (settings.WindowX is not int x || settings.WindowY is not int y)
+        {
+            return settings;
+        }
+
+        int width = settings.WindowWidth ?? 1080;
+        int height = settings.WindowHeight ?? 680;
+        double left = SystemParameters.VirtualScreenLeft;
+        double top = SystemParameters.VirtualScreenTop;
+        double right = left + SystemParameters.VirtualScreenWidth;
+        double bottom = top + SystemParameters.VirtualScreenHeight;
+        bool intersects = x < right && (x + width) > left && y < bottom && (y + height) > top;
+        if (intersects)
+        {
+            return settings;
+        }
+
+        _log.Warn($"窗口位置 ({x},{y}) 不在任何屏幕内,已改为居中。");
+        return settings with { WindowX = null, WindowY = null };
     }
 
     private void AcquireSingleInstance()
@@ -398,7 +423,10 @@ internal sealed partial class HostRuntime : IShellHost, IModeController, IDispos
 
     private void OnSnapshot(ThermalSnapshot snapshot)
     {
+        // seqlock:写期间为奇数版本,UI 读到奇数或版本变化就重读,避免 13 字段撕裂。
+        Interlocked.Increment(ref _snapshotSequence);
         _pendingSnapshot = snapshot;
+        Interlocked.Increment(ref _snapshotSequence);
 
         if (Interlocked.Exchange(ref _uiQueued, 1) == 0)
         {
@@ -423,6 +451,26 @@ internal sealed partial class HostRuntime : IShellHost, IModeController, IDispos
         ShellViewModel? viewModel = _viewModel;
         int size = viewModel is null ? HistoryCopyForOverview : CurrentHistoryCopySize(viewModel);
         return size > 0 ? _session.History?.Recent(size) ?? Array.Empty<HistorySample>() : Array.Empty<HistorySample>();
+    }
+
+    private ThermalSnapshot ReadPendingSnapshot()
+    {
+        while (true)
+        {
+            int before = Volatile.Read(ref _snapshotSequence);
+            if ((before & 1) != 0)
+            {
+                Thread.SpinWait(1);
+                continue;
+            }
+
+            ThermalSnapshot snapshot = _pendingSnapshot;
+            int after = Volatile.Read(ref _snapshotSequence);
+            if (before == after)
+            {
+                return snapshot;
+            }
+        }
     }
 
     private void LogPerf(long uiStarted)
@@ -458,7 +506,7 @@ internal sealed partial class HostRuntime : IShellHost, IModeController, IDispos
         Interlocked.Exchange(ref _uiQueued, 0);
 
         long uiStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-        ThermalSnapshot snapshot = _pendingSnapshot;
+        ThermalSnapshot snapshot = ReadPendingSnapshot();
         ShellViewModel? viewModel = _viewModel;
         if (viewModel is null)
         {
@@ -480,6 +528,33 @@ internal sealed partial class HostRuntime : IShellHost, IModeController, IDispos
             samplingText = "采样线程无响应(看门狗)";
         }
 
+        int consecutiveErrors = _session.ConsecutiveErrors;
+        bool restorePending = _session.RestorePending;
+        if (consecutiveErrors > 0)
+        {
+            samplingText += $" · 采样异常(连续 {consecutiveErrors} 次)";
+            if (consecutiveErrors >= 3 && _errorBurst == 0)
+            {
+                _errorBurst = 1;
+                _log.Warn($"采样连续失败 {consecutiveErrors} 次:风扇控制已失去数据基础。");
+            }
+        }
+        else if (_errorBurst != 0)
+        {
+            _errorBurst = 0;
+            _log.Info("采样已恢复。");
+        }
+
+        if (restorePending)
+        {
+            samplingText += " · 待恢复模式";
+        }
+        else if (_lastRestorePending)
+        {
+            _log.Info("通道恢复,目标模式已写回硬件。");
+        }
+
+        _lastRestorePending = restorePending;
         viewModel.ApplySnapshot(snapshot, _pendingHistory, samplingText);
         LogPerf(uiStarted);
 

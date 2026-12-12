@@ -113,9 +113,14 @@ public sealed class NvmlGpu : IGpuTemperatureSource, IDisposable
 
         try
         {
-            return _getTemperature(_device, TemperatureSensorGpu, out uint temperature) == NvmlSuccess
-                ? unchecked((int)temperature)
-                : null;
+            if (_getTemperature(_device, TemperatureSensorGpu, out uint temperature) != NvmlSuccess)
+            {
+                return null;
+            }
+
+            // 与 AWCC 路径共用同一合理性区间,避免驱动异常值污染历史/失效保护。
+            int value = unchecked((int)temperature);
+            return value is >= -40 and <= 150 ? value : null;
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
         {

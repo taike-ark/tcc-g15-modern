@@ -287,10 +287,6 @@ public sealed class SettingsViewModel : ObservableObject
         Apply(_host.Settings);
     }
 
-    public void RefreshTypedSettings()
-    {
-        Apply(_host.Settings);
-    }
 
     public void RestartAsAdministrator()
     {

@@ -11,6 +11,9 @@ namespace TccG15.Ui.Theming;
 public static class ThemeManager
 {
     private const string LightThemeSource = "pack://application:,,,/TccG15.Ui;component/Themes/Light.xaml";
+    private static ThemePreference _preference = ThemePreference.System;
+    private static bool _watching;
+
     private const string DarkThemeSource = "pack://application:,,,/TccG15.Ui;component/Themes/Dark.xaml";
 
     public static bool IsSystemLight()
@@ -43,6 +46,8 @@ public static class ThemeManager
     /// </summary>
     public static ThemePreference Apply(FrameworkElement? element, ThemePreference preference)
     {
+        _preference = preference;
+        StartWatching();
         ThemePreference resolved = Resolve(preference);
         var uri = new Uri(resolved == ThemePreference.Light ? LightThemeSource : DarkThemeSource, UriKind.Absolute);
         var dictionary = new ResourceDictionary { Source = uri };
@@ -85,5 +90,38 @@ public static class ThemeManager
         {
             target.MergedDictionaries.Add(dictionary);
         }
+    }
+
+    /// <summary>监听系统深浅色变化,只在「跟随系统」时重新 Apply。</summary>
+    public static void StartWatching()
+    {
+        if (_watching)
+        {
+            return;
+        }
+
+        _watching = true;
+        SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
+    }
+
+    public static void StopWatching()
+    {
+        if (!_watching)
+        {
+            return;
+        }
+
+        _watching = false;
+        SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
+    }
+
+    private static void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
+    {
+        if (e.Category != UserPreferenceCategory.General || _preference != ThemePreference.System)
+        {
+            return;
+        }
+
+        Application.Current?.Dispatcher.BeginInvoke(new Action(() => Apply(ThemePreference.System)));
     }
 }

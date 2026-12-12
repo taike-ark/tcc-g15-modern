@@ -122,9 +122,13 @@ public sealed class ShellViewModel : ObservableObject
 
     public string VersionText => "v" + (typeof(ShellViewModel).Assembly.GetName().Version?.ToString(3) ?? "0.0.0");
 
-    public string DeviceText => "Dell G15 5510";
+    private string _deviceText = "设备未知";
 
-    public string BiosText => "BIOS 1.43.0";
+    private string _biosText = "BIOS 未知";
+
+    public string DeviceText => _deviceText;
+
+    public string BiosText => _biosText;
 
     public bool IsSimulated => _host.IsSimulated;
 
@@ -251,6 +255,10 @@ public sealed class ShellViewModel : ObservableObject
         {
             History.Apply(snapshot, history);
         }
+        else if (_page == AppPage.Curve)
+        {
+            Curve.ApplySnapshot(snapshot);
+        }
         else if (_page == AppPage.Diagnostics)
         {
             Diagnostics.ApplySnapshot(snapshot);
@@ -275,6 +283,22 @@ public sealed class ShellViewModel : ObservableObject
 
     /// <summary>宿主启动时告诉 UI 实际 CPU 型号,用于概览卡片标题。</summary>
     public void SetCpuName(string? name) => Overview.SetCpuName(name);
+
+    /// <summary>宿主读取 SMBIOS/注册表后告诉 UI 真实机型与 BIOS。</summary>
+    public void SetDeviceInfo(string? device, string? bios)
+    {
+        if (!string.IsNullOrWhiteSpace(device))
+        {
+            _deviceText = device;
+            OnPropertyChanged(nameof(DeviceText));
+        }
+
+        if (!string.IsNullOrWhiteSpace(bios))
+        {
+            _biosText = "BIOS " + bios;
+            OnPropertyChanged(nameof(BiosText));
+        }
+    }
 
     public void RefreshTheme()
     {

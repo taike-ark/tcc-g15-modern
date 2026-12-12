@@ -243,4 +243,24 @@ public sealed class SettingsTests
         Assert.Equal(120, options.ResetDelay.TotalSeconds);
         Assert.False(options.TripOnSensorFailure);
     }
+
+    [Fact]
+    public void NormalizerResetsInsaneWindowGeometry()
+    {
+        var settings = new AppSettings
+        {
+            WindowX = 999_999,
+            WindowY = -999_999,
+            WindowWidth = 10,
+            WindowHeight = 99_999,
+        };
+
+        SettingsNormalizationResult result = SettingsNormalizer.Normalize(settings);
+
+        Assert.True(result.Settings.WindowX is null);
+        Assert.True(result.Settings.WindowY is null);
+        Assert.True(result.Settings.WindowWidth is null);
+        Assert.True(result.Settings.WindowHeight is null);
+        Assert.True(result.Issues.Count >= 4, "expected geometry issues");
+    }
 }

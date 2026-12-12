@@ -85,6 +85,30 @@ public static class SettingsNormalizer
             s = s with { ResetDelaySeconds = Math.Clamp(s.ResetDelaySeconds, MinResetDelaySeconds, MaxResetDelaySeconds) };
         }
 
+        if (s.WindowWidth is int width && (width < 640 || width > 7680))
+        {
+            issues.Add(new SettingsIssue(nameof(AppSettings.WindowWidth), $"窗口宽度 {width} 不合理,改为居中默认。"));
+            s = s with { WindowWidth = null };
+        }
+
+        if (s.WindowHeight is int height && (height < 480 || height > 4320))
+        {
+            issues.Add(new SettingsIssue(nameof(AppSettings.WindowHeight), $"窗口高度 {height} 不合理,改为居中默认。"));
+            s = s with { WindowHeight = null };
+        }
+
+        if (s.WindowX is int x && (x < -20000 || x > 20000))
+        {
+            issues.Add(new SettingsIssue(nameof(AppSettings.WindowX), $"窗口 X={x} 越界,改为居中。"));
+            s = s with { WindowX = null };
+        }
+
+        if (s.WindowY is int y && (y < -20000 || y > 20000))
+        {
+            issues.Add(new SettingsIssue(nameof(AppSettings.WindowY), $"窗口 Y={y} 越界,改为居中。"));
+            s = s with { WindowY = null };
+        }
+
         if (!CurvePresetNames.Contains(s.CurvePreset))
         {
             issues.Add(new SettingsIssue(nameof(AppSettings.CurvePreset), $"未知曲线预设 '{s.CurvePreset}',回退 均衡。"));

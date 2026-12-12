@@ -11,6 +11,7 @@ internal sealed class HostApp : Application
 {
     private readonly CliOptions _cli;
     private HostRuntime? _runtime;
+    private int _uiErrorCount;
 
     public HostApp(CliOptions cli)
     {
@@ -52,13 +53,19 @@ internal sealed class HostApp : Application
     {
         // UI 线程异常:记录并吞掉。宁可界面卡一下,也不能让监控进程死掉
         // (失效保护还在采样线程里跑,但用户会失去可见性)。
-        _runtime?.LogError("界面异常:" + e.Exception);
+        _uiErrorCount++;
+        _runtime?.LogError($"界面异常 #{_uiErrorCount}:" + e.Exception);
         e.Handled = true;
-        MessageBox.Show(
-            "界面出现异常,程序会继续运行。\n\n" + e.Exception.Message,
-            "TCC-G15",
-            MessageBoxButton.OK,
-            MessageBoxImage.Warning);
+
+        // 1 Hz 的 UpdateUi 出错时不能每秒弹模态框:只提示第一次,后续只落日志。
+        if (_uiErrorCount == 1)
+        {
+            MessageBox.Show(
+                "界面出现异常,程序会继续运行。后续同类异常只写入日志。\n\n" + e.Exception.Message,
+                "TCC-G15",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+        }
     }
 
     private void OnDomainUnhandledException(object sender, UnhandledExceptionEventArgs e)

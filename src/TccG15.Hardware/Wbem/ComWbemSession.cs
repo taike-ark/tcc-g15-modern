@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.Versioning;
 using TccG15.Core.Protocol;
 
@@ -31,7 +32,7 @@ public sealed class ComWbemSession : IWbemSession
 
     private readonly dynamic _instance;
     private readonly string _instancePath;
-    private readonly Dictionary<string, string?> _inParamNames = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, string?> _inParamNames = new(StringComparer.Ordinal);
     private bool _disposed;
 
     private ComWbemSession(dynamic instance, string instancePath)
