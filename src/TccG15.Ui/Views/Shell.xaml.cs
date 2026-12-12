@@ -168,26 +168,11 @@ public partial class Shell : Window
             return;
         }
 
-        int index = (int)vm.CurrentPageKey;
-        int direction = index >= _lastPageIndex ? 1 : -1;
-        _lastPageIndex = index;
-
-        if (!MotionAllowed || !IsLoaded)
-        {
-            PageTransform.X = 0;
-            PageHost.Opacity = 1;
-            return;
-        }
-
-        // 右侧内容「弹出」提速：300ms 弹簧 + 180ms 淡入，切页干脆不拖沓。
-        PageTransform.BeginAnimation(TranslateTransform.XProperty,
-            Spring(0, from: direction * 24, milliseconds: 300, stiffness: 420, damping: 24));
-        PageHost.BeginAnimation(OpacityProperty,
-            new DoubleAnimation(1, TimeSpan.FromMilliseconds(180))
-            {
-                From = 0.4,
-                EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut },
-            });
+        // 切页不做飞入/淡入:点击左侧导航后右侧内容立即就位。
+        _lastPageIndex = (int)vm.CurrentPageKey;
+        PageTransform.BeginAnimation(TranslateTransform.XProperty, null);
+        PageTransform.X = 0;
+        PageHost.Opacity = 1;
     }
 
 
@@ -215,15 +200,9 @@ public partial class Shell : Window
         }
 
         // 内容首屏：轻微上移淡入(只做一次，避免每页都"弹一下")。
-        // 复用 XAML 里的 PageTransform，别替换 RenderTransform(否则后续页面过渡动画就丢了)。
-        PageHost.Opacity = 0;
-        PageTransform.BeginAnimation(TranslateTransform.YProperty,
-            Spring(0, from: 10, milliseconds: 620, stiffness: 230, damping: 20));
-        PageHost.BeginAnimation(OpacityProperty,
-            new DoubleAnimation(1, TimeSpan.FromMilliseconds(420))
-            {
-                EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut },
-            });
+        // 首屏内容也不做滑入/淡入,避免刚打开时右侧“飞进来”。
+        PageTransform.X = 0;
+        PageHost.Opacity = 1;
     }
 
 

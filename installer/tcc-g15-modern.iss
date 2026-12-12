@@ -8,7 +8,7 @@
 
 #define MyAppName "TCC-G15 Modern"
 #ifndef MyAppVersion
-#define MyAppVersion "3.2.0"
+#define MyAppVersion "3.2.1"
 #endif
 #define MyAppPublisher "TCC-G15 Modern"
 #define MyAppURL "https://github.com/AlexIII/tcc-g15"
