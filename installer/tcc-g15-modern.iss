@@ -8,7 +8,7 @@
 
 #define MyAppName "TCC-G15 Modern"
 #ifndef MyAppVersion
-#define MyAppVersion "3.3.0"
+#define MyAppVersion "3.3.1"
 #endif
 #define MyAppPublisher "TCC-G15 Modern"
 #define MyAppURL "https://github.com/taike-ark/tcc-g15-modern"

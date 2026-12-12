@@ -3,6 +3,7 @@
 using System;
 using System.IO;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using TccG15.Core.Settings;
@@ -92,6 +93,17 @@ public static class Program
         root.Arrange(new Rect(0, 0, width, height));
         root.UpdateLayout();
 
+        if (args.Length > 3 && args[3].Equals("scroll", StringComparison.OrdinalIgnoreCase))
+        {
+            ScrollViewer? scroll = FindDescendant<ScrollViewer>(root);
+            if (scroll is not null)
+            {
+                scroll.ScrollToVerticalOffset(scroll.ScrollableHeight);
+                scroll.UpdateLayout();
+                root.UpdateLayout();
+            }
+        }
+
         const double scale = 2.0;
         var bitmap = new RenderTargetBitmap(
             (int)(width * scale),
@@ -117,5 +129,26 @@ public static class Program
         Console.WriteLine($"rendered: {Path.GetFullPath(output)} ({width}x{height} @{scale}x, {themeName}, {pageName})");
         app.Shutdown();
         return 0;
+    }
+
+    private static T? FindDescendant<T>(DependencyObject parent) where T : DependencyObject
+    {
+        int count = VisualTreeHelper.GetChildrenCount(parent);
+        for (int i = 0; i < count; i++)
+        {
+            DependencyObject child = VisualTreeHelper.GetChild(parent, i);
+            if (child is T match)
+            {
+                return match;
+            }
+
+            T? nested = FindDescendant<T>(child);
+            if (nested is not null)
+            {
+                return nested;
+            }
+        }
+
+        return null;
     }
 }
