@@ -76,6 +76,14 @@ public sealed class HistoryViewModel : ObservableObject
         _ => "最近 5 分钟",
     };
 
+    /// <summary>宿主按此点数拷贝历史(留一点余量),避免总拷 7300 点。</summary>
+    public int RequiredSamples => Range switch
+    {
+        HistoryRange.ThirtyMinutes => 1900,
+        HistoryRange.TwoHours => 7300,
+        _ => 320,
+    };
+
     public TimeSpan Window => Range switch
     {
         HistoryRange.ThirtyMinutes => TimeSpan.FromMinutes(30),

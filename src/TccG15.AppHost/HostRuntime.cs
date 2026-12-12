@@ -67,7 +67,8 @@ internal sealed class HostRuntime : IShellHost, IModeController, IDisposable
     private ThermalSnapshot _pendingSnapshot;
     private IReadOnlyList<HistorySample> _pendingHistory = Array.Empty<HistorySample>();
     private int _uiQueued;
-    private volatile int _historyCopySize = HistoryCopyForOverview;
+    private long _perfLastLog = System.Diagnostics.Stopwatch.GetTimestamp();
+
     private int _errorBurst;
     private int _sampleLogIndex;
     private static readonly int[] SampleLogTicks = [3, 10, 20];
@@ -440,7 +441,6 @@ internal sealed class HostRuntime : IShellHost, IModeController, IDisposable
     private void OnSnapshot(ThermalSnapshot snapshot)
     {
         _pendingSnapshot = snapshot;
-        _pendingHistory = _session.History?.Recent(_historyCopySize) ?? Array.Empty<HistorySample>();
 
         if (Interlocked.Exchange(ref _uiQueued, 1) == 0)
         {
@@ -448,16 +448,70 @@ internal sealed class HostRuntime : IShellHost, IModeController, IDisposable
         }
     }
 
+    private int CurrentHistoryCopySize(ShellViewModel viewModel)
+    {
+        if (_shell is not { IsVisible: true })
+        {
+            return 0;
+        }
+
+        return viewModel.CurrentPageKey == AppPage.History
+            ? Math.Max(HistoryCopyForOverview, viewModel.History.RequiredSamples)
+            : HistoryCopyForOverview;
+    }
+
+    private IReadOnlyList<HistorySample> RecentCurrentHistory()
+    {
+        ShellViewModel? viewModel = _viewModel;
+        int size = viewModel is null ? HistoryCopyForOverview : CurrentHistoryCopySize(viewModel);
+        return size > 0 ? _session.History?.Recent(size) ?? Array.Empty<HistorySample>() : Array.Empty<HistorySample>();
+    }
+
+    private void LogPerf(long uiStarted)
+    {
+        if (!_cli.Perf)
+        {
+            return;
+        }
+
+        long now = System.Diagnostics.Stopwatch.GetTimestamp();
+        if (System.Diagnostics.Stopwatch.GetElapsedTime(_perfLastLog, now).TotalSeconds < 10)
+        {
+            return;
+        }
+
+        _perfLastLog = now;
+        double uiMs = System.Diagnostics.Stopwatch.GetElapsedTime(uiStarted, now).TotalMilliseconds;
+        using var process = System.Diagnostics.Process.GetCurrentProcess();
+        double glassAvg = TccG15.Ui.Controls.GlassBackdrop.SnapshotCount > 0
+            ? TccG15.Ui.Controls.GlassBackdrop.TotalSnapshotMilliseconds / TccG15.Ui.Controls.GlassBackdrop.SnapshotCount
+            : 0;
+        _log.Info(
+            $"[perf] ui={uiMs:0.0}ms glassLast={TccG15.Ui.Controls.GlassBackdrop.LastSnapshotMilliseconds:0.0}ms " +
+            $"glassN={TccG15.Ui.Controls.GlassBackdrop.SnapshotCount} " +
+            $"glassAvg={glassAvg:0.0}ms hist={_pendingHistory.Count} pts " +
+            $"ws={process.WorkingSet64 / 1048576}MB gc0={GC.CollectionCount(0)} " +
+            $"gc1={GC.CollectionCount(1)} gc2={GC.CollectionCount(2)} " +
+            $"cpu={process.TotalProcessorTime.TotalSeconds:0.0}s");
+    }
+
     private void UpdateUi()
     {
         Interlocked.Exchange(ref _uiQueued, 0);
 
+        long uiStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         ThermalSnapshot snapshot = _pendingSnapshot;
         ShellViewModel? viewModel = _viewModel;
         if (viewModel is null)
         {
             return;
         }
+
+        // 历史快照在 UI 线程按「当前页所需点数」取,采样线程不再做无谓的大块拷贝。
+        int copySize = CurrentHistoryCopySize(viewModel);
+        _pendingHistory = copySize > 0
+            ? _session.History?.Recent(copySize) ?? Array.Empty<HistorySample>()
+            : Array.Empty<HistorySample>();
 
         string samplingText = _loop is { IsRunning: true } loop
             ? $"{1000.0 / loop.Period.TotalMilliseconds:0.#} Hz · 已采样 {loop.Stats.Ticks} 次"
@@ -469,6 +523,7 @@ internal sealed class HostRuntime : IShellHost, IModeController, IDisposable
         }
 
         viewModel.ApplySnapshot(snapshot, _pendingHistory, samplingText);
+        LogPerf(uiStarted);
 
         // 采样快照点:3/10/20 tick 各记一行(真机支持/排障用,验证占空比是否真的改变了转速)。
         if (_loop is { } sampleLoop)
@@ -541,16 +596,9 @@ internal sealed class HostRuntime : IShellHost, IModeController, IDisposable
 
     private void OnViewModelPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
-        if (e.PropertyName == nameof(ShellViewModel.CurrentPage))
+        if (e.PropertyName == nameof(ShellViewModel.CurrentPage) && _viewModel?.CurrentPageKey == AppPage.History)
         {
-            _historyCopySize = _viewModel?.CurrentPageKey == AppPage.History
-                ? HistoryCopyForHistoryPage
-                : HistoryCopyForOverview;
-
-            if (_viewModel?.CurrentPageKey == AppPage.History)
-            {
-                _viewModel.History.Apply(_session.Latest, _session.History?.Recent(HistoryCopyForHistoryPage));
-            }
+            _viewModel.History.Apply(_session.Latest, _session.History?.Recent(_viewModel.History.RequiredSamples));
         }
     }
 
@@ -591,7 +639,7 @@ internal sealed class HostRuntime : IShellHost, IModeController, IDisposable
 
         if (TryApplyMode(mode))
         {
-            _viewModel?.ApplySnapshot(_session.Latest, _pendingHistory, "手动切换");
+            _viewModel?.ApplySnapshot(_session.Latest, RecentCurrentHistory(), "手动切换");
             _tray?.SetModeChecks(mode);
         }
         else
@@ -613,7 +661,7 @@ internal sealed class HostRuntime : IShellHost, IModeController, IDisposable
         TrySave(_settings);
         ApplyRuntimeSettings(_settings, restartSampling: previous.SamplePeriodMs != _settings.SamplePeriodMs);
         _viewModel?.ApplySettings(_settings);
-        _viewModel?.ApplySnapshot(_session.Latest, _pendingHistory, "设置已生效");
+        _viewModel?.ApplySnapshot(_session.Latest, RecentCurrentHistory(), "设置已生效");
         _log.Info("设置已保存并应用。");
     }
 
@@ -692,7 +740,7 @@ internal sealed class HostRuntime : IShellHost, IModeController, IDisposable
             return "曲线已保存,但驱动拒绝切到自定义模式。可稍后重试,或先改用均衡/G 模式。";
         }
 
-        _viewModel?.ApplySnapshot(_session.Latest, _pendingHistory, "自定义曲线已生效");
+        _viewModel?.ApplySnapshot(_session.Latest, RecentCurrentHistory(), "自定义曲线已生效");
         _tray?.SetModeChecks(ThermalMode.Custom);
 
         ThermalSnapshot latest = _session.Latest;

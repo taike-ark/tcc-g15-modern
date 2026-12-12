@@ -130,8 +130,7 @@ public sealed class GlassSurface : Border
 
         var rect = new Rect(0, 0, width, height);
         double radius = Math.Max(0, CornerRadius.TopLeft);
-        var clip = new RectangleGeometry(rect, radius, radius);
-        clip.Freeze();
+        RectangleGeometry clip = PaintCache.Clip(width, height, radius);
 
         bool glass = EnableGlass();
         ImageBrush? backdropBrush = glass ? GetBackdropBrush(rect) : null;
@@ -232,34 +231,10 @@ public sealed class GlassSurface : Border
 
     private void DrawTopLight(DrawingContext dc, Rect rect)
     {
-        var highlight = new LinearGradientBrush
-        {
-            StartPoint = new Point(0, 0),
-            EndPoint = new Point(1, 0),
-            MappingMode = BrushMappingMode.RelativeToBoundingBox,
-        };
-        Color top = ColorOf("GlassStrokeTop", Color.FromArgb(89, 255, 255, 255));
-        highlight.GradientStops.Add(new GradientStop(Color.FromArgb(0, top.R, top.G, top.B), 0.02));
-        highlight.GradientStops.Add(new GradientStop(Color.FromArgb(190, top.R, top.G, top.B), 0.28));
-        highlight.GradientStops.Add(new GradientStop(Color.FromArgb(110, top.R, top.G, top.B), 0.62));
-        highlight.GradientStops.Add(new GradientStop(Color.FromArgb(0, top.R, top.G, top.B), 0.98));
-        highlight.Freeze();
-
-        var pen = new Pen(highlight, 1.2);
-        pen.Freeze();
-        dc.DrawLine(pen, new Point(rect.Left + 12, rect.Top + 0.6), new Point(rect.Right - 12, rect.Top + 0.6));
+        dc.DrawLine(PaintCache.TopPen, new Point(rect.Left + 12, rect.Top + 0.6), new Point(rect.Right - 12, rect.Top + 0.6));
 
         // 顶部内侧的暗带 = 玻璃厚度（越靠近边缘越暗）。
-        var thickness = new LinearGradientBrush
-        {
-            StartPoint = new Point(0, 0),
-            EndPoint = new Point(0, 1),
-            MappingMode = BrushMappingMode.RelativeToBoundingBox,
-        };
-        thickness.GradientStops.Add(new GradientStop(Color.FromArgb(38, 0, 0, 0), 0));
-        thickness.GradientStops.Add(new GradientStop(Color.FromArgb(0, 0, 0, 0), 1));
-        thickness.Freeze();
-        dc.DrawRectangle(thickness, null, new Rect(rect.Left + 1, rect.Top + 1, Math.Max(0, rect.Width - 2), Math.Min(18, rect.Height)));
+        dc.DrawRectangle(PaintCache.ThicknessBrush, null, new Rect(rect.Left + 1, rect.Top + 1, Math.Max(0, rect.Width - 2), Math.Min(18, rect.Height)));
     }
 
     private void DrawReflection(DrawingContext dc, Rect rect, double radius)
@@ -270,22 +245,11 @@ public sealed class GlassSurface : Border
             return;
         }
 
-        var sheen = new LinearGradientBrush
-        {
-            StartPoint = new Point(0.1, 0),
-            EndPoint = new Point(0.9, 1),
-            MappingMode = BrushMappingMode.RelativeToBoundingBox,
-        };
-        sheen.GradientStops.Add(new GradientStop(Color.FromArgb(0, 255, 255, 255), 0.28));
-        sheen.GradientStops.Add(new GradientStop(Color.FromArgb((byte)(80 * opacity), 255, 255, 255), 0.46));
-        sheen.GradientStops.Add(new GradientStop(Color.FromArgb((byte)(26 * opacity), 255, 255, 255), 0.55));
-        sheen.GradientStops.Add(new GradientStop(Color.FromArgb(0, 255, 255, 255), 0.72));
-        sheen.Freeze();
-
-        var clip = new RectangleGeometry(rect, radius, radius);
-        clip.Freeze();
-        dc.PushClip(clip);
-        dc.DrawRectangle(sheen, null, rect);
+        // 反射带本身固定,透明度走 PushOpacity:避免每帧重建渐变。
+        dc.PushOpacity(opacity);
+        dc.PushClip(PaintCache.Clip(rect.Width, rect.Height, radius));
+        dc.DrawRectangle(PaintCache.ReflectionBrush, null, rect);
+        dc.Pop();
         dc.Pop();
     }
 
@@ -310,32 +274,15 @@ public sealed class GlassSurface : Border
         glow.GradientStops.Add(new GradientStop(Color.FromArgb(0, 255, 255, 255), 1));
         glow.Freeze();
 
-        var clip = new RectangleGeometry(rect, radius, radius);
-        clip.Freeze();
-        dc.PushClip(clip);
+        dc.PushClip(PaintCache.Clip(rect.Width, rect.Height, radius));
         dc.DrawRectangle(glow, null, rect);
         dc.Pop();
     }
 
     private void DrawRim(DrawingContext dc, Rect rect, double radius)
     {
-        Color top = ColorOf("GlassStrokeTop", Color.FromArgb(89, 255, 255, 255));
-        Color bottom = ColorOf("GlassStrokeBottom", Color.FromArgb(15, 255, 255, 255));
-        var rim = new LinearGradientBrush
-        {
-            StartPoint = new Point(0, 0),
-            EndPoint = new Point(0, 1),
-            MappingMode = BrushMappingMode.RelativeToBoundingBox,
-        };
-        rim.GradientStops.Add(new GradientStop(top, 0));
-        rim.GradientStops.Add(new GradientStop(Color.FromArgb(24, top.R, top.G, top.B), 0.42));
-        rim.GradientStops.Add(new GradientStop(bottom, 1));
-        rim.Freeze();
-
-        var pen = new Pen(rim, 1);
-        pen.Freeze();
         var rimRect = new Rect(rect.Left + 0.5, rect.Top + 0.5, Math.Max(0, rect.Width - 1), Math.Max(0, rect.Height - 1));
-        dc.DrawRoundedRectangle(null, pen, rimRect, radius, radius);
+        dc.DrawRoundedRectangle(null, PaintCache.RimPen, rimRect, radius, radius);
     }
 
     private void DrawGlow(DrawingContext dc, Rect rect, double radius)
@@ -361,8 +308,7 @@ public sealed class GlassSurface : Border
                     continue;
                 }
 
-                var pen = new Pen(new SolidColorBrush(Color.FromArgb((byte)alpha, hot.R, hot.G, hot.B)), thickness);
-                pen.Freeze();
+                Pen pen = PaintCache.GlowPen(hot, (byte)alpha, thickness);
                 var glowRect = new Rect(
                     rect.Left - (thickness / 2),
                     rect.Top - (thickness / 2),
@@ -373,6 +319,164 @@ public sealed class GlassSurface : Border
         }
     }
 
+    /// <summary>
+    /// 与尺寸/主题无关的画笔与几何缓存:主题切换时按源画刷引用失效重建。
+    /// 全部 Freeze,UI 线程共享安全。
+    /// </summary>
+    private static class PaintCache
+    {
+        private static Brush? _source;
+        private static Pen _topPen = null!;
+        private static Brush _thicknessBrush = null!;
+        private static Brush _reflectionBrush = null!;
+        private static Pen _rimPen = null!;
+        private static readonly Dictionary<(uint Color, byte Alpha, double Thickness), Pen> GlowPens = new();
+        private static readonly Dictionary<(double W, double H, double R), RectangleGeometry> Clips = new();
+
+        public static Pen TopPen
+        {
+            get
+            {
+                Ensure();
+                return _topPen;
+            }
+        }
+
+        public static Brush ThicknessBrush
+        {
+            get
+            {
+                Ensure();
+                return _thicknessBrush;
+            }
+        }
+
+        public static Brush ReflectionBrush
+        {
+            get
+            {
+                Ensure();
+                return _reflectionBrush;
+            }
+        }
+
+        public static Pen RimPen
+        {
+            get
+            {
+                Ensure();
+                return _rimPen;
+            }
+        }
+
+        public static RectangleGeometry Clip(double width, double height, double radius)
+        {
+            var key = (width, height, radius);
+            if (Clips.TryGetValue(key, out RectangleGeometry? cached))
+            {
+                return cached;
+            }
+
+            if (Clips.Count > 256)
+            {
+                Clips.Clear();
+            }
+
+            var geometry = new RectangleGeometry(new Rect(0, 0, width, height), radius, radius);
+            geometry.Freeze();
+            Clips[key] = geometry;
+            return geometry;
+        }
+
+        public static Pen GlowPen(Color color, byte alpha, double thickness)
+        {
+            Ensure();
+            uint rgb = ((uint)color.R << 16) | ((uint)color.G << 8) | color.B;
+            var key = (rgb, alpha, Math.Round(thickness * 2) / 2);
+            if (GlowPens.TryGetValue(key, out Pen? cached) && cached is not null)
+            {
+                return cached;
+            }
+
+            if (GlowPens.Count > 256)
+            {
+                GlowPens.Clear();
+            }
+
+            var brush = new SolidColorBrush(Color.FromArgb(alpha, color.R, color.G, color.B));
+            brush.Freeze();
+            var pen = new Pen(brush, key.Item3);
+            pen.Freeze();
+            GlowPens[key] = pen;
+            return pen;
+        }
+
+        private static void Ensure()
+        {
+            Brush source = ThemeBrushes.Get("GlassStrokeTop");
+            if (ReferenceEquals(source, _source) && _topPen is not null)
+            {
+                return;
+            }
+
+            _source = source;
+            Color top = source is SolidColorBrush solid ? solid.Color : Color.FromArgb(89, 255, 255, 255);
+            Color bottom = ColorOf("GlassStrokeBottom", Color.FromArgb(15, 255, 255, 255));
+
+            var highlight = new LinearGradientBrush
+            {
+                StartPoint = new Point(0, 0),
+                EndPoint = new Point(1, 0),
+                MappingMode = BrushMappingMode.RelativeToBoundingBox,
+            };
+            highlight.GradientStops.Add(new GradientStop(Color.FromArgb(0, top.R, top.G, top.B), 0.02));
+            highlight.GradientStops.Add(new GradientStop(Color.FromArgb(190, top.R, top.G, top.B), 0.28));
+            highlight.GradientStops.Add(new GradientStop(Color.FromArgb(110, top.R, top.G, top.B), 0.62));
+            highlight.GradientStops.Add(new GradientStop(Color.FromArgb(0, top.R, top.G, top.B), 0.98));
+            highlight.Freeze();
+            _topPen = new Pen(highlight, 1.2);
+            _topPen.Freeze();
+
+            var thickness = new LinearGradientBrush
+            {
+                StartPoint = new Point(0, 0),
+                EndPoint = new Point(0, 1),
+                MappingMode = BrushMappingMode.RelativeToBoundingBox,
+            };
+            thickness.GradientStops.Add(new GradientStop(Color.FromArgb(38, 0, 0, 0), 0));
+            thickness.GradientStops.Add(new GradientStop(Color.FromArgb(0, 0, 0, 0), 1));
+            thickness.Freeze();
+            _thicknessBrush = thickness;
+
+            var reflection = new LinearGradientBrush
+            {
+                StartPoint = new Point(0.1, 0),
+                EndPoint = new Point(0.9, 1),
+                MappingMode = BrushMappingMode.RelativeToBoundingBox,
+            };
+            reflection.GradientStops.Add(new GradientStop(Color.FromArgb(0, 255, 255, 255), 0.28));
+            reflection.GradientStops.Add(new GradientStop(Color.FromArgb(80, 255, 255, 255), 0.46));
+            reflection.GradientStops.Add(new GradientStop(Color.FromArgb(26, 255, 255, 255), 0.55));
+            reflection.GradientStops.Add(new GradientStop(Color.FromArgb(0, 255, 255, 255), 0.72));
+            reflection.Freeze();
+            _reflectionBrush = reflection;
+
+            var rim = new LinearGradientBrush
+            {
+                StartPoint = new Point(0, 0),
+                EndPoint = new Point(0, 1),
+                MappingMode = BrushMappingMode.RelativeToBoundingBox,
+            };
+            rim.GradientStops.Add(new GradientStop(top, 0));
+            rim.GradientStops.Add(new GradientStop(Color.FromArgb(24, top.R, top.G, top.B), 0.42));
+            rim.GradientStops.Add(new GradientStop(bottom, 1));
+            rim.Freeze();
+            _rimPen = new Pen(rim, 1);
+            _rimPen.Freeze();
+
+            GlowPens.Clear();
+        }
+    }
     private static Color ColorOf(string key, Color fallback) =>
         ThemeBrushes.Get(key) is SolidColorBrush solid ? solid.Color : fallback;
 
@@ -444,7 +548,16 @@ public sealed class GlassSurface : Border
         }
     }
 
-    private void OnBackdropUpdated(object? sender, EventArgs e) => InvalidateVisual();
+    private void OnBackdropUpdated(object? sender, EventArgs e)
+    {
+        // 只响应本窗口的 backdrop:否则主窗口/弹窗互相触发全量重绘。
+        if (!ReferenceEquals(sender, Backdrop ?? GlassBackdrop.Resolve(this)))
+        {
+            return;
+        }
+
+        InvalidateVisual();
+    }
 
     protected override void OnMouseMove(MouseEventArgs e)
     {

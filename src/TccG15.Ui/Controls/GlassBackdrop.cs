@@ -34,7 +34,7 @@ public sealed class GlassBackdrop : FrameworkElement
 
     public static readonly DependencyProperty RefreshIntervalMsProperty = DependencyProperty.Register(
         nameof(RefreshIntervalMs), typeof(int), typeof(GlassBackdrop),
-        new FrameworkPropertyMetadata(90, OnSettingsChanged));
+        new FrameworkPropertyMetadata(250, OnSettingsChanged));
 
     private const int BlobCount = 5;
 
@@ -57,6 +57,7 @@ public sealed class GlassBackdrop : FrameworkElement
         _timer.Tick += OnTick;
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
+        Current = this;
     }
 
     private static readonly ConditionalWeakTable<Window, GlassBackdrop> ByWindow = new();
@@ -174,6 +175,12 @@ public sealed class GlassBackdrop : FrameworkElement
     {
         Current = this;
         RegisterForWindow();
+
+        Window? window = Window.GetWindow(this);
+        if (window is not null)
+        {
+            window.Activated += (_, _) => Refresh();
+        }
         _lastTick = DateTime.UtcNow;
         if (Enabled && Motion)
         {
@@ -214,8 +221,11 @@ public sealed class GlassBackdrop : FrameworkElement
             return;
         }
 
-        // 托盘驻留/窗口隐藏时不做任何快照工作：玻璃动效只在看得见时消耗资源。
-        if (!IsVisible)
+        // 托盘驻留/窗口隐藏/最小化/不在前台时不做快照工作：
+        // 玻璃动效只在用户看得见且激活的窗口上消耗资源。
+        Window? window = Window.GetWindow(this);
+        if (!IsVisible || window is null || !window.IsVisible ||
+            window.WindowState == WindowState.Minimized || !window.IsActive)
         {
             return;
         }
@@ -235,9 +245,20 @@ public sealed class GlassBackdrop : FrameworkElement
         InvalidateVisual();
     }
 
+    /// <summary>最近一次快照耗时(ms),供 --perf 观察。</summary>
+    public static double LastSnapshotMilliseconds { get; private set; }
+
+    /// <summary>累计快照次数与总耗时(ms)。</summary>
+    public static long SnapshotCount { get; private set; }
+
+    public static double TotalSnapshotMilliseconds { get; private set; }
+
     private void BuildSnapshot(Size size)
     {
-        double scale = 0.5;
+        long started = System.Diagnostics.Stopwatch.GetTimestamp();
+        // 低分辨率(0.4×)光斑本身是柔和径向渐变;直接双线性放大就足够“磨砂”,
+        // 不再每帧跑一次高斯模糊(实测那一步占快照耗时的绝大部分)。
+        double scale = 0.4;
         int pixelWidth = Math.Max(4, (int)Math.Round(size.Width * scale));
         int pixelHeight = Math.Max(4, (int)Math.Round(size.Height * scale));
         var pixelSize = new Size(pixelWidth, pixelHeight);
@@ -248,31 +269,18 @@ public sealed class GlassBackdrop : FrameworkElement
             DrawScene(dc, pixelSize);
         }
 
-        var sharp = new RenderTargetBitmap(pixelWidth, pixelHeight, 96, 96, PixelFormats.Pbgra32);
-        sharp.Render(scene);
+        var snapshot = new RenderTargetBitmap(pixelWidth, pixelHeight, 96, 96, PixelFormats.Pbgra32);
+        snapshot.Render(scene);
+        snapshot.Freeze();
 
-        var image = new Image
-        {
-            Source = sharp,
-            Stretch = Stretch.Fill,
-            Effect = new BlurEffect
-            {
-                Radius = Math.Max(6, BlurRadius * scale * 0.55),
-                KernelType = KernelType.Gaussian,
-                RenderingBias = RenderingBias.Performance,
-            },
-        };
-
-        image.Measure(pixelSize);
-        image.Arrange(new Rect(pixelSize));
-
-        var blurred = new RenderTargetBitmap(pixelWidth, pixelHeight, 96, 96, PixelFormats.Pbgra32);
-        blurred.Render(image);
-        blurred.Freeze();
-
-        _snapshot = blurred;
+        _snapshot = snapshot;
         _snapshotSize = size;
         _snapshotDirty = false;
+
+        double elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        LastSnapshotMilliseconds = elapsed;
+        TotalSnapshotMilliseconds += elapsed;
+        SnapshotCount++;
         SnapshotUpdated?.Invoke(this, EventArgs.Empty);
     }
 

@@ -60,6 +60,23 @@ public sealed class HistoryChart : FrameworkElement
         new FrameworkPropertyMetadata("还没有采样数据", FrameworkPropertyMetadataOptions.AffectsRender));
 
     private Point? _hover;
+    private DrawingGroup? _staticLayer;
+    private CacheKey _cacheKey;
+    private long _lastHoverTicks;
+
+    private readonly record struct CacheKey(
+        IReadOnlyList<HistorySample>? Samples,
+        double Width,
+        double Height,
+        TimeSpan Window,
+        bool ShowCpu,
+        bool ShowGpu,
+        Brush CpuBrush,
+        Brush GpuBrush,
+        Brush GridBrush,
+        Brush LabelBrush,
+        Brush EventBrush,
+        double PixelsPerDip);
 
     public IReadOnlyList<HistorySample>? Samples
     {
@@ -130,14 +147,26 @@ public sealed class HistoryChart : FrameworkElement
     {
         base.OnMouseMove(e);
         _hover = e.GetPosition(this);
+
+        // 悬停重绘节流:30 ms 一次,避免鼠标移动把整张图重画几十次。
+        long now = Environment.TickCount64;
+        if (now - _lastHoverTicks < 30)
+        {
+            return;
+        }
+
+        _lastHoverTicks = now;
         InvalidateVisual();
     }
 
     protected override void OnMouseLeave(System.Windows.Input.MouseEventArgs e)
     {
         base.OnMouseLeave(e);
-        _hover = null;
-        InvalidateVisual();
+        if (_hover is not null)
+        {
+            _hover = null;
+            InvalidateVisual();
+        }
     }
 
     protected override void OnRender(DrawingContext dc)
@@ -156,43 +185,63 @@ public sealed class HistoryChart : FrameworkElement
         var plot = new Rect(PadLeft, PadTop, plotWidth, plotHeight);
         double pixelsPerDip = VisualTreeHelper.GetDpi(this).PixelsPerDip;
 
-        DrawGrid(dc, plot, pixelsPerDip);
-
         IReadOnlyList<HistorySample> samples = Samples ?? Array.Empty<HistorySample>();
-        if (samples.Count == 0)
+        var key = new CacheKey(samples, width, height, Window, ShowCpu, ShowGpu,
+            CpuBrush, GpuBrush, GridBrush, LabelBrush, EventBrush, pixelsPerDip);
+        if (_staticLayer is null || !key.Equals(_cacheKey))
         {
-            DrawCentered(dc, plot, EmptyText, LabelBrush, pixelsPerDip);
-            return;
+            _staticLayer = BuildStaticLayer(plot, samples, pixelsPerDip);
+            _cacheKey = key;
         }
 
-        TimeSpan now = samples[^1].At;
-        var timeWindow = Window <= TimeSpan.Zero ? TimeSpan.FromMinutes(5) : Window;
-        TimeSpan from = now - timeWindow;
+        dc.DrawDrawing(_staticLayer);
 
-        ThermalMode previousMode = samples[0].Mode;
-
-        // 模式切换:在切换点画一条竖虚线(失效保护/用户切模式都体现在这里)。
-        foreach (HistorySample sample in samples)
+        if (samples.Count > 0 && _hover is Point hover && plot.Contains(hover))
         {
-            if (sample.Mode != previousMode)
+            TimeSpan now = samples[^1].At;
+            var timeWindow = Window <= TimeSpan.Zero ? TimeSpan.FromMinutes(5) : Window;
+            DrawCrosshair(dc, samples, now - timeWindow, timeWindow, plot, hover, pixelsPerDip);
+        }
+    }
+
+    private DrawingGroup BuildStaticLayer(Rect plot, IReadOnlyList<HistorySample> samples, double pixelsPerDip)
+    {
+        var group = new DrawingGroup();
+        using (DrawingContext dc = group.Open())
+        {
+            DrawGrid(dc, plot, pixelsPerDip);
+
+            if (samples.Count == 0)
             {
-                double x = MapTime(sample.At, from, timeWindow, plot);
-                var pen = new Pen(EventBrush, 1) { DashStyle = new DashStyle(new double[] { 2, 3 }, 0) };
-                pen.Freeze();
-                dc.DrawLine(pen, new Point(x, plot.Top), new Point(x, plot.Bottom));
-                previousMode = sample.Mode;
+                DrawCentered(dc, plot, EmptyText, LabelBrush, pixelsPerDip);
+            }
+            else
+            {
+                TimeSpan now = samples[^1].At;
+                var timeWindow = Window <= TimeSpan.Zero ? TimeSpan.FromMinutes(5) : Window;
+                TimeSpan from = now - timeWindow;
+
+                ThermalMode previousMode = samples[0].Mode;
+                foreach (HistorySample sample in samples)
+                {
+                    if (sample.Mode != previousMode)
+                    {
+                        double x = MapTime(sample.At, from, timeWindow, plot);
+                        var pen = new Pen(EventBrush, 1) { DashStyle = new DashStyle(new double[] { 2, 3 }, 0) };
+                        pen.Freeze();
+                        dc.DrawLine(pen, new Point(x, plot.Top), new Point(x, plot.Bottom));
+                        previousMode = sample.Mode;
+                    }
+                }
+
+                DrawSeries(dc, samples, s => s.CpuC, CpuBrush, ShowCpu, from, timeWindow, plot);
+                DrawSeries(dc, samples, s => s.GpuC, GpuBrush, ShowGpu, from, timeWindow, plot);
+                DrawTimeAxis(dc, plot, timeWindow, pixelsPerDip);
             }
         }
 
-        DrawSeries(dc, samples, s => s.CpuC, CpuBrush, ShowCpu, from, timeWindow, plot);
-        DrawSeries(dc, samples, s => s.GpuC, GpuBrush, ShowGpu, from, timeWindow, plot);
-
-        DrawTimeAxis(dc, plot, timeWindow, pixelsPerDip);
-
-        if (_hover is Point hover && plot.Contains(hover))
-        {
-            DrawCrosshair(dc, samples, from, timeWindow, plot, hover, pixelsPerDip);
-        }
+        group.Freeze();
+        return group;
     }
 
     private void DrawGrid(DrawingContext dc, Rect plot, double pixelsPerDip)
@@ -296,13 +345,28 @@ public sealed class HistoryChart : FrameworkElement
         double ratio = Math.Clamp((hover.X - plot.Left) / plot.Width, 0, 1);
         TimeSpan target = from + (timeWindow * ratio);
 
-        HistorySample nearest = samples[0];
-        foreach (HistorySample sample in samples)
+        // samples 按时间升序:二分找最近点,O(log n),避免移动鼠标时每帧扫 320 点。
+        int lo = 0;
+        int hi = samples.Count - 1;
+        long targetTicks = target.Ticks;
+        while (lo < hi)
         {
-            if (Math.Abs((sample.At - target).TotalMilliseconds) < Math.Abs((nearest.At - target).TotalMilliseconds))
+            int mid = lo + ((hi - lo) / 2);
+            if (samples[mid].At.Ticks < targetTicks)
             {
-                nearest = sample;
+                lo = mid + 1;
             }
+            else
+            {
+                hi = mid;
+            }
+        }
+
+        HistorySample nearest = samples[lo];
+        if (lo > 0 &&
+            Math.Abs((samples[lo - 1].At - target).TotalMilliseconds) < Math.Abs((nearest.At - target).TotalMilliseconds))
+        {
+            nearest = samples[lo - 1];
         }
 
         double x = MapTime(nearest.At, from, timeWindow, plot);

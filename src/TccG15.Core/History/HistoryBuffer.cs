@@ -19,6 +19,7 @@ public sealed class HistoryBuffer
 {
     public const int DefaultCapacity = 7200;
 
+    private readonly object _sync = new();
     private readonly HistorySample[] _items;
     private int _head;
     private int _count;
@@ -35,7 +36,16 @@ public sealed class HistoryBuffer
 
     public int Capacity => _items.Length;
 
-    public int Count => _count;
+    public int Count
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _count;
+            }
+        }
+    }
 
     public void Clear()
     {
@@ -45,35 +55,40 @@ public sealed class HistoryBuffer
 
     public void Add(in HistorySample sample)
     {
-        _items[_head] = sample;
-        _head = (_head + 1) % _items.Length;
-        if (_count < _items.Length)
+        lock (_sync)
         {
-            _count++;
+            _items[_head] = sample;
+            _head = (_head + 1) % _items.Length;
+            if (_count < _items.Length)
+            {
+                _count++;
+            }
         }
     }
 
     /// <summary>按时间升序枚举(最旧 → 最新)。</summary>
     public IEnumerable<HistorySample> Enumerate()
     {
-        int start = _count == _items.Length ? _head : 0;
-        for (int i = 0; i < _count; i++)
+        lock (_sync)
         {
-            yield return _items[(start + i) % _items.Length];
+            return RecentLocked(_count);
         }
     }
 
     public bool TryGetLatest(out HistorySample sample)
     {
-        if (_count == 0)
+        lock (_sync)
         {
-            sample = default;
-            return false;
-        }
+            if (_count == 0)
+            {
+                sample = default;
+                return false;
+            }
 
-        int index = (_head - 1 + _items.Length) % _items.Length;
-        sample = _items[index];
-        return true;
+            int index = (_head - 1 + _items.Length) % _items.Length;
+            sample = _items[index];
+            return true;
+        }
     }
 
     /// <summary>
@@ -82,6 +97,14 @@ public sealed class HistoryBuffer
     /// </summary>
     public HistorySample[] Recent(int max)
     {
+        lock (_sync)
+        {
+            return RecentLocked(max);
+        }
+    }
+
+    private HistorySample[] RecentLocked(int max)
+    {
         if (max <= 0 || _count == 0)
         {
             return Array.Empty<HistorySample>();
@@ -89,7 +112,7 @@ public sealed class HistoryBuffer
 
         int take = Math.Min(max, _count);
         var result = new HistorySample[take];
-        int first = (_head - take + _items.Length * 2) % _items.Length;
+        int first = (_head - take + (_items.Length * 2)) % _items.Length;
         for (int i = 0; i < take; i++)
         {
             result[i] = _items[(first + i) % _items.Length];
@@ -103,7 +126,7 @@ public sealed class HistoryBuffer
     /// </summary>
     public IReadOnlyList<HistorySample> Downsample(TimeSpan bucket, TimeSpan now)
     {
-        if (bucket <= TimeSpan.Zero || _count == 0)
+        if (bucket <= TimeSpan.Zero || Count == 0)
         {
             return Array.Empty<HistorySample>();
         }
@@ -115,7 +138,8 @@ public sealed class HistoryBuffer
         TimeSpan bucketTime = default;
         _ = now;
 
-        foreach (HistorySample s in Enumerate())
+        HistorySample[] snapshot = Recent(int.MaxValue);
+        foreach (HistorySample s in snapshot)
         {
             TimeSpan slot = TimeSpan.FromTicks(s.At.Ticks - (s.At.Ticks % bucket.Ticks));
             if (bucketStart == TimeSpan.MinValue || slot != bucketStart)

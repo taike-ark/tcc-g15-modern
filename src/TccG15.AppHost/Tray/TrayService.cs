@@ -27,6 +27,11 @@ internal sealed class TrayService : IDisposable
     private int _renderedTemperature = int.MinValue;
     private ThermalMode _renderedMode = (ThermalMode)255;
     private bool _renderedLight;
+    private string? _lastCpuText;
+    private string? _lastGpuText;
+    private string? _lastStatusText;
+    private string? _lastTooltip;
+    private ThermalMode _lastMenuMode = (ThermalMode)255;
 
     public TrayService(bool lightTaskbar, bool simulate)
     {
@@ -125,34 +130,45 @@ internal sealed class TrayService : IDisposable
         bool lightTaskbar,
         string? deviceHealth)
     {
-        if (cpuTemp is int cpu && gpuTemp is int gpu)
-        {
-            _cpuItem.Text = $"CPU {cpu} ℃ · {FormatRpm(cpuRpm)}";
-            _gpuItem.Text = $"GPU {gpu} ℃ · {FormatRpm(gpuRpm)}";
-            _statusItem.Text = $"{(deviceHealth ?? "状态未知")} · {ModeLabel(mode)}";
-        }
-        else
-        {
-            _cpuItem.Text = "CPU -- ℃";
-            _gpuItem.Text = "GPU -- ℃";
-            _statusItem.Text = deviceHealth ?? "读不到温度(驱动/权限?)";
-        }
+        string cpuText = cpuTemp is int cpu
+            ? $"CPU {cpu} ℃ · {FormatRpm(cpuRpm)}"
+            : "CPU -- ℃";
+        string gpuText = gpuTemp is int gpu
+            ? $"GPU {gpu} ℃ · {FormatRpm(gpuRpm)}"
+            : "GPU -- ℃";
+        string statusText = cpuTemp is not null && gpuTemp is not null
+            ? $"{(deviceHealth ?? "状态未知")} · {ModeLabel(mode)}"
+            : deviceHealth ?? "读不到温度(驱动/权限?)";
 
-        SetModeChecks(mode);
+        // WinForms 属性赋值会触发布局:文本不变就不要重复写。
+        if (cpuText != _lastCpuText) { _cpuItem.Text = cpuText; _lastCpuText = cpuText; }
+        if (gpuText != _lastGpuText) { _gpuItem.Text = gpuText; _lastGpuText = gpuText; }
+        if (statusText != _lastStatusText) { _statusItem.Text = statusText; _lastStatusText = statusText; }
+        if (mode != _lastMenuMode)
+        {
+            SetModeChecks(mode);
+            _lastMenuMode = mode;
+        }
 
         string tooltip = cpuTemp is int c && gpuTemp is int g
             ? $"CPU {c} ℃ · {FormatRpm(cpuRpm)}\nGPU {g} ℃ · {FormatRpm(gpuRpm)}\n" +
               $"模式:{ModeLabel(mode)}{(string.IsNullOrEmpty(curveName) ? string.Empty : $"(曲线:{curveName})")}"
             : "TCC-G15:读不到温度";
 
-        try
+        string trimmed = tooltip.Length > 120 ? tooltip[..120] : tooltip;
+        if (trimmed != _lastTooltip)
         {
-            _notifyIcon.Text = tooltip.Length > 120 ? tooltip[..120] : tooltip;
-        }
-        catch (ArgumentException)
-        {
-            // NotifyIcon.Text 对长度敏感;失败就退回短文本,绝不让托盘异常冒到采样线程。
-            _notifyIcon.Text = "TCC-G15";
+            _lastTooltip = trimmed;
+            try
+            {
+                _notifyIcon.Text = trimmed;
+            }
+            catch (ArgumentException)
+            {
+                // NotifyIcon.Text 对长度敏感;失败就退回短文本,绝不让托盘异常冒到采样线程。
+                _notifyIcon.Text = "TCC-G15";
+                _lastTooltip = "TCC-G15";
+            }
         }
 
         int digit = cpuTemp ?? 0;

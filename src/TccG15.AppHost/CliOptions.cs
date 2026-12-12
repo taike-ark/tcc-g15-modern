@@ -19,6 +19,9 @@ internal sealed class CliOptions
     /// <summary>忽略风扇拓扑缓存,强制重新扫描。</summary>
     public bool RescanFans { get; private init; }
 
+    /// <summary>每 10 秒输出一次性能计数(--perf),默认关。</summary>
+    public bool Perf { get; private init; }
+
     public bool Simulate { get; private init; }
 
     /// <summary>安全模式:只读,不写模式/占空比(排查「是不是软件把风扇搞坏了」)。</summary>
@@ -44,6 +47,7 @@ internal sealed class CliOptions
           --autostart              由开机自启任务拉起(权限日志用)
           --no-elevate             不自动请求管理员权限(只读运行)
           --rescan-fans            忽略风扇拓扑缓存,重新扫描
+          --perf                  每 10 秒在日志输出一次性能计数
           --elevated               内部标记:已经提权,避免重复弹 UAC
           --simulate               使用模拟硬件通道(无 Dell 机器也能演示/开发 UI)
           --safe-mode              安全模式:只读,不切换模式、不写风扇
@@ -61,6 +65,7 @@ internal sealed class CliOptions
         bool elevated = false;
         bool noElevate = false;
         bool rescanFans = false;
+        bool perf = false;
         bool simulate = false;
         bool safeMode = false;
         bool diagnostics = false;
@@ -90,6 +95,9 @@ internal sealed class CliOptions
                     break;
                 case "--rescan-fans":
                     rescanFans = true;
+                    break;
+                case "--perf":
+                    perf = true;
                     break;
                 case "--simulate":
                 case "--sim":
@@ -147,6 +155,7 @@ internal sealed class CliOptions
             Elevated = elevated,
             NoElevate = noElevate,
             RescanFans = rescanFans,
+            Perf = perf,
             Simulate = simulate,
             SafeMode = safeMode,
             Diagnostics = diagnostics,

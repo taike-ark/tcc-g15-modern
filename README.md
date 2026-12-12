@@ -36,7 +36,8 @@
 | [`docs/16-自定义曲线弹窗与续接状态.md`](docs/16-自定义曲线弹窗与续接状态.md) | 自定义模式:二级弹窗双曲线、应用语义、验证状态与续接待办 |
 | [`docs/17-项目总结.md`](docs/17-项目总结.md) | **项目总览**:目标、架构、功能、真机结论、验证数据、限制与路线 |
 | [`docs/18-代码审查与优化建议.md`](docs/18-代码审查与优化建议.md) | **代码审查**:并发/正确性问题与修复记录、启动缓存实测 |
-| [`docs/19-项目完整总结清单.md`](docs/19-项目完整总结清单.md) | **完整清单**:交付/功能/修复/验证/运维/发布/限制 | 玻璃拟态:背光亚克力仪表盘、折射/边缘光/反射、弹簧动效、滑入导航、FAB、性能与关闭开关 |
+| [`docs/19-项目完整总结清单.md`](docs/19-项目完整总结清单.md) |
+| [`docs/20-性能优化建议.md`](docs/20-性能优化建议.md) | **性能优化**:玻璃/历史/图表/托盘分析与 3.0 实测 | **完整清单**:交付/功能/修复/验证/运维/发布/限制 | 玻璃拟态:背光亚克力仪表盘、折射/边缘光/反射、弹簧动效、滑入导航、FAB、性能与关闭开关 |
 | [`docs/mockups/ui-dark.png`](docs/mockups/ui-dark.png) | 方案设计稿(深色,2160×1360) |
 | [`docs/mockups/ui-light.png`](docs/mockups/ui-light.png) | 方案设计稿(浅色,2160×1360) |
 | [`docs/mockups/shot-overview-dark.png`](docs/mockups/shot-overview-dark.png) | **实际实现快照**(概览/曲线/历史/设置/诊断 × 深/浅,共 10 张) |
@@ -82,7 +83,7 @@
 | P3 UI 外壳与五页 | ✅ 完成 | 自绘标题栏 + 五页导航(概览/曲线/历史/设置/诊断)+ 深浅主题 + 离屏快照 |
 | P3 概览页接实时数据 | ✅ 完成 | 快照 → 环/数值/趋势/失效保护状态;降级态与「读不到」文案 |
 | P4 新功能 | ✅ 大部分 | 曲线编辑与持久化、历史图与 CSV、诊断页与 CLI 报告、热键修饰键、失效保护可配置 |
-| P5 打包 | ✅ 已出包并验证 | `publish.ps1`(0.5 MB)+ Inno Setup 7 `.iss` → `dist\tcc-g15-modern-setup-2.2.0.exe`(2.2 MB);静默安装/卸载各 exit=0 |
+| P5 打包 | ✅ 已出包并验证 | `publish.ps1`(0.5 MB)+ Inno Setup 7 `.iss` → `dist\tcc-g15-modern-setup-3.0.0.exe`(2.2 MB);静默安装/卸载各 exit=0 |
 | 真机只读探测 | ✅ 完成 | 101 次读 0 失败;修正出参 `argr`/两参数 `ExecMethod_`;风扇 50=CPU、51=GPU(见 13 号文档) |
 | 真机写路径验收 B4–B8 | ✅ 完成 | USTT 160 可用;占空比 120≈47%、255≈满速;失效保护 5 s 触发;F17(G 键)热键切换;强杀后恢复 Balanced |
 | 显卡温度 | ✅ 已修 | AWCC 在 5510 上恒为 0;新增 NVML 读真实温度(48–50 ℃),失败回退 AWCC;CPU/GPU 型号动态显示 |
@@ -153,8 +154,8 @@ src\TccG15.AppHost\bin\Release\net8.0-windows\TccG15.exe --simulate # 无硬件�
 ## 下载
 
 - [最新发布（Releases）](https://github.com/taike-ark/tcc-g15-modern/releases/latest)
-- 安装版：`tcc-g15-modern-setup-2.2.0.exe`（推荐；安装与运行需管理员）
-- 免安装版：`tcc-g15-modern-2.2.0-win-x64.zip`（解压后右键“以管理员身份运行” `TccG15.exe`）
+- 安装版：`tcc-g15-modern-setup-3.0.0.exe`（推荐；安装与运行需管理员）
+- 免安装版：`tcc-g15-modern-3.0.0-win-x64.zip`（解压后右键“以管理员身份运行” `TccG15.exe`）
 
 运行环境：Windows 10/11 x64 + .NET 8 Desktop Runtime；安装包与 ZIP 的 SHA256 见对应 Release 页面。
 ## 许可与来源
