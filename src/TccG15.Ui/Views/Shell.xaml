@@ -82,11 +82,7 @@
                 <StackPanel Grid.Column="0" Orientation="Horizontal" Margin="18,0,0,0" VerticalAlignment="Center">
                     <Image Width="26" Height="26" Stretch="UniformToFill"
                            RenderOptions.BitmapScalingMode="HighQuality"
-                           Source="pack://application:,,,/TccG15.Ui;component/Assets/app.png">
-                        <Image.Clip>
-                            <RectangleGeometry Rect="0,0,26,26" RadiusX="7" RadiusY="7" />
-                        </Image.Clip>
-                    </Image>
+                           Source="pack://application:,,,/TccG15.Ui;component/Assets/app.png" />
                     <TextBlock Text="{Binding AppName}" Style="{StaticResource Text.Body}" FontWeight="SemiBold"
                                VerticalAlignment="Center" Margin="10,0,0,0" />
                     <TextBlock Text="{Binding AppSubtitle}" Style="{StaticResource Text.Caption}"
