@@ -1,0 +1,30 @@
+# ---- build output ----
+bin/
+obj/
+build/gate-out/
+*.user
+*.suo
+
+# ---- reverse engineering scratch (evidence is committed via _reverse/dump) ----
+_probe*/
+*.rsp
+
+# ---- local publish output ----
+dist/
+publish/
+
+# ---- local tool downloads / install smoke tests ----
+_tools/inno/
+_install-test/
+_probe-out/
+_write-test/
+_smoke-final/
+_install-diag/
+_task-diag/
+_glass-run/
+_smoke/
+_ui-migrate/
+
+# ---- local-only evidence (not redistributed) ----
+_reverse/
+_source/

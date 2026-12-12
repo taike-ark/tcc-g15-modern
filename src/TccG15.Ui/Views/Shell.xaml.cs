@@ -1,0 +1,229 @@
+using System.ComponentModel;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using TccG15.Core.Settings;
+using TccG15.Ui.Animation;
+using TccG15.Ui.Controls;
+using TccG15.Ui.Theming;
+using TccG15.Ui.ViewModels;
+
+namespace TccG15.Ui.Views;
+
+/// <summary>
+/// 应用外壳：自绘标题栏 + 玻璃侧栏 + 内容宿主 + 状态栏。
+/// 视觉/动效在这里收口：导航滑入、粘性弹簧指示块、窄窗口自动收栏。
+/// </summary>
+public partial class Shell : Window
+{
+    private bool _closeAllowed;
+    private bool _introPlayed;
+    private int _lastPageIndex;
+    private bool _customDialogOpen;
+
+    public Shell()
+    {
+        InitializeComponent();
+        Views.WindowCorners.Apply(this);
+        Applying = ThemeManager.Apply(this, ThemePreference.System);
+        StateChanged += (_, _) => UpdateMaximizeIcon();
+        UpdateMaximizeIcon();
+        Sidebar.ClipToBounds = true;
+        Loaded += OnLoaded;
+    }
+
+    /// <summary>当前实际生效的主题(跟随系统时用于显示)。</summary>
+    public ThemePreference Applying { get; private set; }
+
+    public ShellViewModel? ViewModel => DataContext as ShellViewModel;
+
+    public void SetTheme(ThemePreference preference)
+    {
+        Applying = ThemeManager.Apply(this, preference);
+        ViewModel?.RefreshTheme();
+        Backdrop.Refresh();
+    }
+
+    /// <summary>把 ViewModel 挂上窗口(宿主启动时调用一次)。</summary>
+    public void Attach(ShellViewModel viewModel)
+    {
+        ArgumentNullException.ThrowIfNull(viewModel);
+        DataContext = viewModel;
+        viewModel.ThemeChanged += (_, preference) => SetTheme(preference);
+        viewModel.PropertyChanged += OnViewModelPropertyChanged;
+        viewModel.CustomCurveRequested += OnCustomCurveRequested;
+        SetTheme(viewModel.Theme);
+        _lastPageIndex = (int)viewModel.CurrentPageKey;
+    }
+
+    /// <summary>当前窗口位置与尺寸(宿主退出/隐藏前持久化用)。</summary>
+    public (double Left, double Top, double Width, double Height) CurrentBounds =>
+        (Left, Top, RestoreBounds.Width > 0 ? RestoreBounds.Width : Width,
+            RestoreBounds.Height > 0 ? RestoreBounds.Height : Height);
+
+    /// <summary>宿主决定退出时调用(绕过「最小化到托盘」拦截)。</summary>
+    public void AllowClose() => _closeAllowed = true;
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        if (!_closeAllowed)
+        {
+            bool allow = ViewModel?.RequestClose() ?? true;
+            if (!allow)
+            {
+                e.Cancel = true;
+                Hide();
+                return;
+            }
+
+            _closeAllowed = true;
+        }
+
+        base.OnClosing(e);
+    }
+
+    private bool MotionAllowed => ViewModel?.MotionEnabled == true && SystemParameters.ClientAreaAnimation;
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        if (_introPlayed)
+        {
+            return;
+        }
+
+        _introPlayed = true;
+
+        if (MotionAllowed)
+        {
+            PlayIntro();
+        }
+    }
+
+    /// <summary>模式条「自定义」:RadioButton 的 Click 在已选中时也会触发，因此 Custom 状态下也能重开弹窗。</summary>
+    private void CustomMode_Click(object sender, RoutedEventArgs e) =>
+        ViewModel?.OpenCustomCommand.Execute(null);
+
+    private void OnCustomCurveRequested(object? sender, EventArgs e)
+    {
+        ShellViewModel? vm = ViewModel;
+        if (vm is null || _customDialogOpen)
+        {
+            return;
+        }
+
+        _customDialogOpen = true;
+        try
+        {
+            var dialog = new CustomCurveWindow(
+                vm.Host,
+                vm.Theme,
+                vm.MotionEnabled,
+                vm.Overview.CpuTemp,
+                vm.Overview.GpuTemp)
+            {
+                Owner = this,
+            };
+
+            dialog.ShowDialog();
+        }
+        finally
+        {
+            _customDialogOpen = false;
+            // 命令没有直接改模式:无论应用还是取消,都让分段控件按真实模式刷新一次。
+            vm.Overview.RefreshMode();
+        }
+    }
+
+    private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        switch (e.PropertyName)
+        {
+            case nameof(ShellViewModel.CurrentPageKey):
+                OnPageChanged();
+                break;
+            case nameof(ShellViewModel.GlassEnabled):
+            case nameof(ShellViewModel.MotionEnabled):
+                Backdrop.Refresh();
+                break;
+        }
+    }
+
+    private void OnPageChanged()
+    {
+        ShellViewModel? vm = ViewModel;
+        if (vm is null)
+        {
+            return;
+        }
+
+        // 切页不做飞入/淡入:点击左侧导航后右侧内容立即就位。
+        _lastPageIndex = (int)vm.CurrentPageKey;
+        PageTransform.BeginAnimation(TranslateTransform.XProperty, null);
+        PageTransform.X = 0;
+        PageHost.Opacity = 1;
+    }
+
+
+    private void PlayIntro()
+    {
+        FrameworkElement[] items = [NavOverview, NavCurve, NavHistory, NavSettings, NavDiagnostics];
+        for (int i = 0; i < items.Length; i++)
+        {
+            FrameworkElement item = items[i];
+            var transform = new TranslateTransform(-16, 0);
+            item.RenderTransform = transform;
+            item.Opacity = 0;
+
+            int delay = i * 45;
+            var opacity = new DoubleAnimation(1, TimeSpan.FromMilliseconds(360))
+            {
+                BeginTime = TimeSpan.FromMilliseconds(delay),
+                EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut },
+            };
+            item.BeginAnimation(OpacityProperty, opacity);
+
+            var slide = Spring(0, from: -16, milliseconds: 560, stiffness: 260, damping: 19);
+            slide.BeginTime = TimeSpan.FromMilliseconds(delay);
+            transform.BeginAnimation(TranslateTransform.XProperty, slide);
+        }
+
+        // 内容首屏：轻微上移淡入(只做一次，避免每页都"弹一下")。
+        // 首屏内容也不做滑入/淡入,避免刚打开时右侧“飞进来”。
+        PageTransform.X = 0;
+        PageHost.Opacity = 1;
+    }
+
+
+    private static DoubleAnimation Spring(
+        double to,
+        double from,
+        int milliseconds,
+        double stiffness,
+        double damping) =>
+        new(to, TimeSpan.FromMilliseconds(milliseconds))
+        {
+            From = from,
+            EasingFunction = new SpringEase { Stiffness = stiffness, Damping = damping },
+        };
+
+    private void MinimizeButton_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+
+    private void MaximizeButton_Click(object sender, RoutedEventArgs e) =>
+        WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+
+    private void CloseButton_Click(object sender, RoutedEventArgs e) => Close();
+
+    private void UpdateMaximizeIcon()
+    {
+        if (MaximizeIcon is null)
+        {
+            return;
+        }
+
+        // 还原态用「两个叠起来的矩形」,最大化态用单个矩形。
+        MaximizeIcon.Data = WindowState == WindowState.Maximized
+            ? System.Windows.Media.Geometry.Parse("M4,6 L10,6 L10,12 M6,4 L12,4 L12,10 L6,10 Z")
+            : System.Windows.Media.Geometry.Parse("M4,4 L12,4 L12,12 L4,12 Z");
+    }
+}
