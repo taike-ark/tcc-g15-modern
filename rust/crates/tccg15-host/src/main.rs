@@ -25,6 +25,7 @@ use tccg15_win::sys;
 use app::Host;
 
 fn main() {
+    tccg15_win::gui::enable_dpi_awareness();
     boot(&format!(
         "main: {:?}",
         std::env::args().collect::<Vec<_>>()
@@ -41,6 +42,9 @@ fn main() {
         }
     }));
     let cli = cli::parse(std::env::args().skip(1));
+    if cli.perf_trace {
+        std::env::set_var("TCCG15_PERF_TRACE", "1");
+    }
     if cli.help {
         console::info("TCC-G15 Modern", &cli::help_text());
         return;
@@ -51,6 +55,7 @@ fn main() {
     let paths = DataPaths::resolve();
     paths.ensure();
     let log = Arc::new(Log::open(paths.log_file.clone()));
+    boot("main: log open");
     if paths.used_fallback {
         log.info(&format!(
             "数据目录回退到:{}",
@@ -60,22 +65,29 @@ fn main() {
 
     let mut store = SettingsStore::new(paths.settings.clone());
     let mut settings = store.load();
+    boot("main: settings loaded");
     for issue in &store.last_load_issues {
         log.info(&format!("[配置] {}: {}", issue.field, issue.message));
     }
 
     // One-time import from the C# edition when the Rust config does not exist.
     if !paths.settings.exists() {
-        if let Some(roaming) =
+        let roaming =
             tccg15_win::sys::known_folder(&tccg15_win::com::guid::FOLDERID_ROAMING_APP_DATA)
-        {
+                .or_else(|| std::env::var_os("APPDATA").map(std::path::PathBuf::from));
+        if let Some(roaming) = roaming {
             let legacy = roaming.join("TccG15Modern").join("settings.json");
             if legacy.exists() {
-                if let Ok(imported) = SettingsStore::load_from(&legacy) {
-                    settings = imported;
-                    let _ = store.save(&settings);
-                    log.info(&format!("已从 C# 版迁移配置:{}", legacy.display()));
+                match SettingsStore::load_from(&legacy) {
+                    Ok(imported) => {
+                        settings = imported;
+                        let _ = store.save(&settings);
+                        log.info(&format!("已从 C# 版迁移配置:{}", legacy.display()));
+                    }
+                    Err(error) => log.info(&format!("迁移 C# 配置失败:{error}")),
                 }
+            } else {
+                log.info(&format!("未找到 C# 版配置:{}", legacy.display()));
             }
         }
     }
@@ -129,7 +141,9 @@ fn main() {
     }
 
     if cli.diagnostics {
+        boot("main: diagnostics start");
         let report = diagnostics::run(&cli, &paths.dir);
+        boot("main: diagnostics done");
         log.info(&format!("诊断报告:{}", report.display()));
         return;
     }

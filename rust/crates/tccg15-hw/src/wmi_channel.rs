@@ -18,6 +18,23 @@ pub const WMI_CLASS: &str = "AWCCWmiMethodFunction";
 const IN_PARAM_CANDIDATES: [&str; 4] = ["arg2", "arg", "Arg0", "Argument"];
 const OUT_VALUE_CANDIDATES: [&str; 3] = ["argr", "arg1", "ReturnValue"];
 
+fn trace(message: &str) {
+    use std::sync::OnceLock;
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    if !*ENABLED.get_or_init(|| std::env::var_os("TCCG15_WMI_TRACE").is_some()) {
+        return;
+    }
+    use std::io::Write;
+    let path = std::env::temp_dir().join("tccg15-wmi.log");
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(file, "{message}");
+    }
+}
+
 struct MethodBinding {
     method: AwccMethod,
     in_sig: Com<IWbemClassObject>,
@@ -25,22 +42,27 @@ struct MethodBinding {
 }
 
 pub struct WmiChannel {
-    _apartment: ComApartment,
+    // Field order matters: COM interface pointers must be released before
+    // CoUninitialize runs (fields drop in declaration order).
+    bindings: Vec<MethodBinding>,
     connection: WmiConnection,
     instance_path: String,
-    bindings: Vec<MethodBinding>,
     last_error: Option<String>,
+    _apartment: ComApartment,
 }
 
 impl WmiChannel {
     /// Open the WMI channel. Must be called on the thread that will use it.
     pub fn open() -> Result<Self, String> {
+        trace("channel: open start");
         let apartment = ComApartment::init(COINIT_MULTITHREADED);
         if !apartment.is_ok() {
             return Err("COM 初始化失败。".to_string());
         }
         let connection = WmiConnection::connect(WMI_NAMESPACE)?;
+        trace("channel: connected");
         let (instance, instance_path) = connection.query_first_instance(WMI_CLASS)?;
+        trace("channel: instance acquired");
 
         let mut bindings = Vec::with_capacity(3);
         for method in [
@@ -49,6 +71,7 @@ impl WmiChannel {
             AwccMethod::ThermalControl,
         ] {
             let name = method.wmi_name();
+            trace(&format!("channel: binding {name}"));
             let signature = instance
                 .get_method(name)
                 .or_else(|| {
@@ -62,6 +85,13 @@ impl WmiChannel {
                 return Err(format!("WMI 方法 {name} 没有签名。"));
             };
             let discovered = in_sig.property_names().into_iter().find(|n| !n.is_empty());
+            for (param, ty) in in_sig.property_types() {
+                trace(&format!("channel: param {param} cimtype={ty}"));
+            }
+            trace(&format!(
+                "channel: binding {name} param={:?}",
+                discovered.as_deref()
+            ));
             bindings.push(MethodBinding {
                 method,
                 in_sig,
@@ -91,6 +121,7 @@ impl WmiChannel {
     }
 
     fn invoke_inner(&mut self, method: AwccMethod, arg: u32) -> Result<u32, String> {
+        trace(&format!("invoke: {} arg={arg:#X}", method.wmi_name()));
         let candidates: Vec<String> = {
             let binding = self
                 .bindings
@@ -118,21 +149,28 @@ impl WmiChannel {
                     .find(|b| b.method == method)
                     .expect("binding");
                 let Some(in_params) = binding.in_sig.spawn_instance() else {
+                    trace("invoke: spawn_instance null");
                     last_error = Some("SpawnInstance 失败".to_string());
                     continue;
                 };
+                trace("invoke: spawn_instance ok");
                 if !in_params.put_u32(&candidate, arg) {
+                    trace(&format!("invoke: put {candidate} failed"));
                     last_error = Some(format!("入参 {candidate} 不存在"));
                     continue;
                 }
+                trace(&format!("invoke: put {candidate} ok"));
                 match self
                     .connection
                     .services()
                     .exec_method(&self.instance_path, method.wmi_name(), &in_params)
                 {
-                    Ok(out) => match read_out_value(&out) {
+                    Ok(out) => {
+                        trace("invoke: exec_method ok");
+                        match read_out_value(&out) {
                         Some(raw) => Ok(raw),
                         None => {
+                            trace("invoke: out unreadable");
                             last_error = Some(format!(
                                 "{}({}) 出参无法解析(ReturnValue/argr)。",
                                 method.wmi_name(),
@@ -140,8 +178,9 @@ impl WmiChannel {
                             ));
                             continue;
                         }
-                    },
+                    }},
                     Err(e) => {
+                        trace(&format!("invoke: exec_method failed: {e}"));
                         last_error = Some(e);
                         continue;
                     }

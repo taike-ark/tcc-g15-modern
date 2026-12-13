@@ -81,12 +81,18 @@ C# 版依赖 `WbemScripting.SWbemLocator` 的 `dynamic`。Rust 版直接绑定�
 3. `ExecQuery("SELECT * FROM AWCCWmiMethodFunction")` → 取第一个实例的 `__PATH`。
 4. 对 `Thermal_Information` / `GetFanSensors` / `Thermal_Control` 调 `GetMethod`，
    枚举入参签名取得真实参数名（本机为 `arg2`），缓存候选（`arg2/arg/Arg0/Argument`）。
-5. 调用：`SpawnInstance` → `Put(name, VT_UI4)` → `ExecMethod(path, method, 0, in, &out)`
+5. 调用：`SpawnInstance` → `Put(name, VT_I4 + CIM_UINT32)` → `ExecMethod(path, method, 0, in, &out)`
    → 读 `argr`/`arg1`/`ReturnValue`（跳过布尔）→ 兜底枚举第一个非布尔整数。
+   Dell provider 对 `VT_UI4 + CIM_UINT32` 返回 `0x80041005`，因此按
+   `VT_I4/CIM_UINT32 → VT_UI4/CIM_UINT32 → VT_I4/CIM_SINT32` 回退。
 6. `0xFFFFFFFF` 与 `0xFFFFFFFE` 都视为“无值”；写成功只认 `0`。
 
 不依赖 IDispatch、不依赖 DLR、不做 `dynamic` 名称解析；vtable 顺序逐条对照
 Windows SDK 10.0.26100 的 `wbemcli.h` 编写，并在编译期断言结构大小。
+
+真机验证补充：`GetMethod` 对实例返回 `0x8004101E`，必须回退到类对象；
+`WmiChannel` 的 COM 字段必须在 `ComApartment` 之前释放（字段顺序），否则
+`CoUninitialize` 后 Release 代理会触发 `0xC0000005`。
 
 ## 6. 渲染
 
@@ -96,13 +102,15 @@ Windows SDK 10.0.26100 的 `wbemcli.h` 编写，并在编译期断言结构大�
 - 文本格式按 `(字号, 字重, 对齐, 等宽)` 缓存；UTF-16 缓冲复用。
 - 渐变画刷按“颜色签名”缓存，几何端点每次更新。
 - 圆弧用 2° 折线近似，规避 `ID2D1GeometrySink::AddArc` 的边界行为，视觉等价。
-- 只在需要时渲染：快照 1 Hz、悬停、拖动、尺寸变化；静止时 0 帧。
+- 只在需要时渲染：快照 1 Hz、命中项变化/拖动/输入、尺寸变化；静止时 0 帧。
 - 离屏模式（`--shot`）使用 `ID2D1DCRenderTarget` + 32bpp DIB，用 GDI+ 编码 PNG。
 
 ## 7. Windows 集成
 
 - 无边框窗口：`WS_POPUP | WS_THICKFRAME`，`WM_NCCALCSIZE` 让客户区覆盖全窗，
   `WM_NCHITTEST` 处理四边/四角缩放与标题栏拖动。
+- DPI：进程启动时 `SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)`；
+  窗口几何按逻辑像素保存，应用到物理像素并钳制在工作区。
 - Win11 圆角：`DwmSetWindowAttribute(33, ROUND)`；深色标题栏：属性 20。
 - 托盘：`Shell_NotifyIconW`（v4 回调消息）；图标用软件超采样绘制，按
   `(尺寸, 5℃ 档位, 模式, 主题)` 缓存 HICON。

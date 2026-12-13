@@ -17,6 +17,7 @@ pub struct Cli {
     pub elevated: bool,
     pub smoke: bool,
     pub bench_seconds: Option<u64>,
+    pub perf_trace: bool,
     pub shot: Option<PathBuf>,
     pub shot_all: Option<PathBuf>,
     pub shot_page: String,
@@ -37,6 +38,7 @@ pub fn parse<I: Iterator<Item = String>>(args: I) -> Cli {
             "--diagnostics" => cli.diagnostics = true,
             "--elevated" => cli.elevated = true,
             "--smoke" => cli.smoke = true,
+            "--perf-trace" => cli.perf_trace = true,
             "--bench" => {
                 if let Some(value) = iter.next() {
                     cli.bench_seconds = value.parse::<u64>().ok();

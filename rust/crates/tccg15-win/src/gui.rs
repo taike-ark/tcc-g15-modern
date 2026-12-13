@@ -4,6 +4,32 @@
 use crate::com::wide;
 use crate::ffi;
 use crate::types::*;
+
+/// Opt into Per-Monitor V2 DPI awareness before any window is created.
+/// Without this the process is DPI-unaware at 125%/150% and Windows
+/// bitmap-stretches it, clipping the right/bottom of the UI.
+pub fn enable_dpi_awareness() {
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetProcessDpiAwarenessContext(context: isize) -> i32;
+        fn SetProcessDPIAware() -> i32;
+    }
+    #[link(name = "shcore")]
+    extern "system" {
+        fn SetProcessDpiAwareness(value: i32) -> i32;
+    }
+    // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+    if unsafe { SetProcessDpiAwarenessContext(-4) } != 0 {
+        return;
+    }
+    // PROCESS_PER_MONITOR_DPI_AWARE = 2
+    if unsafe { SetProcessDpiAwareness(2) } >= 0 {
+        return;
+    }
+    unsafe {
+        SetProcessDPIAware();
+    }
+}
 use core::ffi::c_void;
 
 pub fn register_class(name: &str, wndproc: WNDPROC) -> Result<ATOM, u32> {
@@ -130,14 +156,18 @@ pub fn work_area(hwnd: HWND) -> RECT {
 pub fn clamp_rect(rect: RECT, work: RECT) -> RECT {
     let w = rect.width().max(200);
     let h = rect.height().max(200);
-    let mut left = rect.left.min(work.right - 80).max(work.left - w + 80);
-    let mut top = rect.top.min(work.bottom - 80).max(work.top - 40);
-    if left + w > work.right && work.right - w >= work.left {
-        left = work.right - w;
-    }
-    if top + h > work.bottom && work.bottom - h >= work.top {
-        top = work.bottom - h;
-    }
+    // Prefer fully visible on the work area; only allow partial off-screen
+    // when the window is larger than the monitor.
+    let left = if w <= work.width() {
+        rect.left.clamp(work.left, work.right - w)
+    } else {
+        rect.left.max(work.left)
+    };
+    let top = if h <= work.height() {
+        rect.top.clamp(work.top, work.bottom - h)
+    } else {
+        rect.top.max(work.top)
+    };
     RECT::new(left, top, left + w, top + h)
 }
 

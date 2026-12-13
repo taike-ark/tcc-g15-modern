@@ -96,7 +96,9 @@ mod tests {
 
     #[test]
     fn save_then_load() {
-        let dir = std::env::temp_dir().join(format!("tccg15-test-{}", std::process::id()));
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-tmp")
+            .join(format!("tccg15-test-{}", std::process::id()));
         let _ = fs::create_dir_all(&dir);
         let path = dir.join("settings.json");
         let store = SettingsStore::new(&path);

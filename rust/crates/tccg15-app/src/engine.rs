@@ -10,6 +10,7 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
+use std::time::Instant;
 
 use tccg15_core::devices::{
     discover_fans, restore_fans, topology_matches, AwccChannel, AwccDevice, AwccDeviceOptions,
@@ -328,7 +329,13 @@ fn run_engine(
     session.set_read_only(safe_mode);
 
     if !safe_mode {
-        session.set_mode(clock.now_ms(), settings.mode);
+        let ok = session.set_mode(clock.now_ms(), settings.mode);
+        log.info(&format!(
+            "初始模式写入:{} 成功={} USTT={:?}",
+            settings.mode.display_name(),
+            ok,
+            session.device().ustt_balanced_works()
+        ));
     }
 
     {
@@ -343,8 +350,12 @@ fn run_engine(
         d.sample_period_ms = settings.sample_period_ms as u64;
     }
 
-    let tick = |session: &mut ThermalSession, snapshot: &Arc<SnapshotCell>, now_ms: u64| {
+    let mut tick_sum_us: u128 = 0;
+    let mut tick_n: u64 = 0;
+    let mut tick = |session: &mut ThermalSession, snapshot: &Arc<SnapshotCell>, now_ms: u64| {
+        let started = Instant::now();
         let frame = session.tick(now_ms);
+        let elapsed_us = started.elapsed().as_micros();
         snapshot.publish(frame);
         let mut d = diag.lock().unwrap_or_else(|p| p.into_inner());
         d.tick_count += 1;
@@ -354,7 +365,23 @@ fn run_engine(
         d.last_error = session.device().last_error().map(|s| s.to_string());
         d.history_len = tccg15_history_len(&history);
         d.stalled = false;
+        let reads = d.stats.reads;
+        let failures = d.stats.failures;
         drop(d);
+        if std::env::var_os("TCCG15_PERF_TRACE").is_some() {
+            tick_sum_us += elapsed_us;
+            tick_n += 1;
+            if tick_n % 10 == 0 {
+                log.info(&format!(
+                    "[trace] tick avg={:.1}ms reads={} failures={}",
+                    tick_sum_us as f64 / 1000.0 / tick_n as f64,
+                    reads,
+                    failures
+                ));
+                tick_sum_us = 0;
+                tick_n = 0;
+            }
+        }
         on_update();
         frame
     };
@@ -371,7 +398,8 @@ fn run_engine(
         match rx.recv_timeout(Duration::from_millis(wait)) {
             Ok(EngineCommand::Stop) => {
                 if !safe_mode {
-                    session.set_mode(clock.now_ms(), ThermalMode::Balanced);
+                    let ok = session.set_mode(clock.now_ms(), ThermalMode::Balanced);
+                    log.info(&format!("退出恢复 Balanced:成功={ok}"));
                 }
                 break;
             }
@@ -389,7 +417,8 @@ fn run_engine(
                 while let Ok(command) = rx.try_recv() {
                     if matches!(command, EngineCommand::Stop) {
                         if !safe_mode {
-                            session.set_mode(clock.now_ms(), ThermalMode::Balanced);
+                            let ok = session.set_mode(clock.now_ms(), ThermalMode::Balanced);
+                            log.info(&format!("退出恢复 Balanced:成功={ok}"));
                         }
                         running.store(false, Ordering::Release);
                         heartbeat.store(clock.now_ms(), Ordering::Release);

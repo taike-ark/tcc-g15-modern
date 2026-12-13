@@ -245,6 +245,7 @@ impl VARIANT {
 pub const CIM_UINT8: i32 = 17;
 pub const CIM_UINT16: i32 = 18;
 pub const CIM_UINT32: i32 = 19;
+pub const CIM_SINT32: i32 = 3;
 
 // ---------------------------------------------------------------------------
 // Window plumbing

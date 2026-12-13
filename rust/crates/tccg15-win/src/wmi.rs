@@ -13,6 +13,23 @@ use crate::types::*;
 use core::ffi::c_void;
 use core::ptr;
 
+fn trace(message: &str) {
+    use std::sync::OnceLock;
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    if !*ENABLED.get_or_init(|| std::env::var_os("TCCG15_WMI_TRACE").is_some()) {
+        return;
+    }
+    use std::io::Write;
+    let path = std::env::temp_dir().join("tccg15-wmi.log");
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(file, "{message}");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // IWbemLocator
 // ---------------------------------------------------------------------------
@@ -308,8 +325,10 @@ impl WmiConnection {
     /// Connect to a WMI namespace (e.g. `root\WMI`). The caller must have
     /// initialized COM on this thread (MTA).
     pub fn connect(namespace: &str) -> Result<Self, String> {
+        trace("wmi: connect start");
         let locator: Com<IWbemLocator> = com::create_instance(&com::guid::CLSID_WBEM_LOCATOR)
             .map_err(|hr| format!("CoCreateInstance(WbemLocator) failed: {}", hex(hr)))?;
+        trace("wmi: locator created");
 
         let ns = com::wide(namespace);
         let mut raw: *mut c_void = ptr::null_mut();
@@ -328,8 +347,10 @@ impl WmiConnection {
             )
         };
         if failed(hr) {
+            trace(&format!("wmi: ConnectServer failed {hr:#010X}"));
             return Err(format!("ConnectServer({namespace}) failed: {}", hex(hr)));
         }
+        trace("wmi: ConnectServer ok");
         let services = unsafe { Com::<IWbemServices>::from_raw(raw) }
             .ok_or_else(|| "ConnectServer returned null".to_string())?;
 
@@ -346,6 +367,7 @@ impl WmiConnection {
                 EOAC_NONE,
             );
         }
+        trace("wmi: proxy blanket ok");
 
         Ok(Self { services })
     }
@@ -359,6 +381,7 @@ impl WmiConnection {
         &self,
         class_name: &str,
     ) -> Result<(Com<IWbemClassObject>, String), String> {
+        trace("wmi: ExecQuery start");
         let lang = Bstr::from_str("WQL");
         let query = Bstr::from_str(&format!("SELECT * FROM {class_name}"));
         let mut raw_enum: *mut c_void = ptr::null_mut();
@@ -374,8 +397,10 @@ impl WmiConnection {
             )
         };
         if failed(hr) {
+            trace(&format!("wmi: ExecQuery failed {hr:#010X}"));
             return Err(format!("ExecQuery({class_name}) failed: {}", hex(hr)));
         }
+        trace("wmi: ExecQuery ok");
         let enumerator = unsafe { Com::<IEnumWbemClassObject>::from_raw(raw_enum) }
             .ok_or_else(|| "ExecQuery returned null enumerator".to_string())?;
 
@@ -392,11 +417,13 @@ impl WmiConnection {
             )
         };
         if failed(hr) || returned == 0 {
+            trace(&format!("wmi: Next failed hr={hr:#010X} returned={returned}"));
             return Err(format!(
                 "WMI class {class_name} has no instances (hr={}, count={returned})",
                 hex(hr)
             ));
         }
+        trace("wmi: Next ok");
         let object = unsafe { Com::<IWbemClassObject>::from_raw(obj_raw) }
             .ok_or_else(|| "WMI instance is null".to_string())?;
 
@@ -407,6 +434,7 @@ impl WmiConnection {
                 _ => None,
             })
             .ok_or_else(|| "WMI instance has no __PATH".to_string())?;
+        trace(&format!("wmi: path={path}"));
 
         Ok((object, path))
     }
@@ -440,6 +468,7 @@ impl WmiConnection {
 
 impl Com<IWbemClassObject> {
     pub fn get(&self, name: &str) -> Option<WmiValue> {
+        trace(&format!("wmi: Get {name}"));
         let wname = com::wide(name);
         let mut v = VARIANT::empty();
         let mut ty: i32 = 0;
@@ -463,18 +492,40 @@ impl Com<IWbemClassObject> {
 
     pub fn put_u32(&self, name: &str, value: u32) -> bool {
         let wname = com::wide(name);
-        let v = VARIANT::ui4(value);
-        let hr = unsafe {
-            let vt = self.vtbl();
-            (vt.put)(
-                self.as_raw(),
-                wname.as_ptr(),
-                0,
-                &v as *const VARIANT,
-                CIM_UINT32,
-            )
-        };
-        succeeded(hr)
+        // Some providers are picky about the VARIANT/CIM type pair; try the
+        // standard uint32 mapping first, then the signed/alternate pairs.
+        // The Dell provider wants a signed VARIANT (VT_I4) but the property's
+        // CIM type is UINT32. Keep the standard pair as a fallback for other
+        // providers/model years.
+        let attempts: [(u16, i32); 3] = [
+            (VT_I4, CIM_UINT32),
+            (VT_UI4, CIM_UINT32),
+            (VT_I4, CIM_SINT32),
+        ];
+        for (vt, cim) in attempts {
+            let v = if vt == VT_UI4 {
+                VARIANT::ui4(value)
+            } else {
+                VARIANT::i4(value as i32)
+            };
+            let hr = unsafe {
+                let table = self.vtbl();
+                (table.put)(
+                    self.as_raw(),
+                    wname.as_ptr(),
+                    0,
+                    &v as *const VARIANT,
+                    cim,
+                )
+            };
+            trace(&format!(
+                "wmi: Put {name} value={value} vt={vt} cim={cim} hr={hr:#010X}"
+            ));
+            if succeeded(hr) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Enumerate property names (used for in-parameter discovery).
@@ -513,11 +564,48 @@ impl Com<IWbemClassObject> {
         names
     }
 
+    /// Enumerate properties together with their CIM types.
+    pub fn property_types(&self) -> Vec<(String, i32)> {
+        let mut out = Vec::new();
+        unsafe {
+            let vt = self.vtbl();
+            if failed((vt.begin_enumeration)(self.as_raw(), 0)) {
+                return out;
+            }
+            loop {
+                let mut name: *mut u16 = ptr::null_mut();
+                let mut v = VARIANT::empty();
+                let mut ty: i32 = 0;
+                let mut flavor: i32 = 0;
+                let hr = (vt.next)(
+                    self.as_raw(),
+                    0,
+                    &mut name as *mut *mut u16,
+                    &mut v as *mut VARIANT,
+                    &mut ty as *mut i32,
+                    &mut flavor as *mut i32,
+                );
+                if failed(hr) || name.is_null() {
+                    break;
+                }
+                let b = Bstr::from_ptr(name);
+                let s = b.to_string();
+                ffi::VariantClear(&mut v);
+                if !s.is_empty() {
+                    out.push((s, ty));
+                }
+            }
+            (vt.end_enumeration)(self.as_raw());
+        }
+        out
+    }
+
     /// Fetch a method's in/out signature classes.
     pub fn get_method(
         &self,
         name: &str,
     ) -> Option<(Com<IWbemClassObject>, Option<Com<IWbemClassObject>>)> {
+        trace(&format!("wmi: GetMethod {name}"));
         let wname = com::wide(name);
         let mut in_raw: *mut c_void = ptr::null_mut();
         let mut out_raw: *mut c_void = ptr::null_mut();
@@ -532,8 +620,10 @@ impl Com<IWbemClassObject> {
             )
         };
         if failed(hr) {
+            trace(&format!("wmi: GetMethod {name} failed {hr:#010X}"));
             return None;
         }
+        trace(&format!("wmi: GetMethod {name} ok"));
         let in_sig = unsafe { Com::<IWbemClassObject>::from_raw(in_raw) };
         let out_sig = unsafe { Com::<IWbemClassObject>::from_raw(out_raw) };
         in_sig.map(|s| (s, out_sig))

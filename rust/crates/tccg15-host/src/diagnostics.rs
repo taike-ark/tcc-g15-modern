@@ -9,6 +9,18 @@ use tccg15_win::{com::wide, ffi, sys};
 
 use crate::cli::Cli;
 
+fn trace(message: &str) {
+    use std::io::Write;
+    let path = std::env::temp_dir().join("tccg15-boot.log");
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(file, "{message}");
+    }
+}
+
 pub fn open_channel(simulated: bool) -> (Box<dyn AwccChannel>, Vec<(String, Option<String>)>, Option<String>) {
     if simulated {
         return (Box::new(SimulatedChannel::new()), Vec::new(), None);
@@ -33,7 +45,9 @@ pub fn open_channel(simulated: bool) -> (Box<dyn AwccChannel>, Vec<(String, Opti
 }
 
 pub fn run(cli: &Cli, data_dir: &std::path::Path) -> PathBuf {
+    trace("diag: start");
     let (channel, names, channel_error) = open_channel(cli.simulate);
+    trace("diag: channel opened");
     let report = run_probe(
         channel,
         ProbeOptions {
@@ -42,6 +56,7 @@ pub fn run(cli: &Cli, data_dir: &std::path::Path) -> PathBuf {
         },
         names,
     );
+    trace("diag: probe done");
 
     let header = format!(
         "# TCC-G15 Modern 诊断报告\n\n- 时间:{}\n- 版本:{}\n- 程序:{}\n- 管理员:{}\n- 模拟后端:{}\n- 通道错误:{}\n\n",
@@ -59,6 +74,7 @@ pub fn run(cli: &Cli, data_dir: &std::path::Path) -> PathBuf {
         let _ = std::fs::create_dir_all(parent);
     }
     let _ = std::fs::write(&path, text);
+    trace("diag: report written");
 
     // Copy the path to the clipboard (like the C# runner).
     let path_w = path.to_string_lossy().to_string();

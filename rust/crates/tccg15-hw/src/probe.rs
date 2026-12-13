@@ -8,6 +8,23 @@ use tccg15_core::protocol::*;
 use tccg15_win::sys;
 use tccg15_win::types::SYSTEMTIME;
 
+fn trace(message: &str) {
+    use std::sync::OnceLock;
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    if !*ENABLED.get_or_init(|| std::env::var_os("TCCG15_WMI_TRACE").is_some()) {
+        return;
+    }
+    use std::io::Write;
+    let path = std::env::temp_dir().join("tccg15-wmi.log");
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(file, "{message}");
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct ProbeOptions {
     pub scan_sensors: bool,
@@ -228,9 +245,13 @@ pub fn run(
             ustt_balanced_works: None,
         };
     } else {
+        trace("probe: device create");
         let mut device = AwccDevice::new(channel, AwccDeviceOptions::default());
+        trace("probe: discovery");
         fans = discover_fans(&mut device, 0);
+        trace(&format!("probe: fans={}", fans.len()));
         if options.scan_sensors {
+            trace("probe: scan sensors");
             for id in SENSOR_FIRST..=SENSOR_LAST {
                 sensors.push(SensorReading {
                     id,
@@ -238,6 +259,7 @@ pub fn run(
                 });
             }
         }
+        trace("probe: sensors done");
         stats = device.stats();
         channel = device.into_channel();
     }

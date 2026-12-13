@@ -768,6 +768,10 @@ impl Ui {
         self.mouse = (-1.0, -1.0);
     }
 
+    pub fn is_dragging(&self) -> bool {
+        self.active.is_some()
+    }
+
     pub fn on_mouse_down(&mut self, x: f32, y: f32, right: bool) -> Vec<Action> {
         let mut actions = Vec::new();
         if right {

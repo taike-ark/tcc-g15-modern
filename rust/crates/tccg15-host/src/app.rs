@@ -67,6 +67,8 @@ pub struct Host {
     marker: SessionMarker,
     perf: PerfMeter,
     ui_micros: u64,
+    ui_sum_us: u64,
+    ui_frames: u64,
     recording: bool,
     flyout: Flyout,
     pub flyout_hwnd: HWND,
@@ -76,6 +78,7 @@ pub struct Host {
     last_dpi: u32,
     boot_at: Instant,
     first_frame_logged: bool,
+    hidden_state: bool,
 }
 
 impl Host {
@@ -133,6 +136,8 @@ impl Host {
                 log.info(&format!("热键注册失败:{error}"));
                 ui.set_toast(error.clone());
                 ui.diag.hotkey_label = format!("不可用({error})");
+            } else {
+                log.info(&format!("热键已注册:{}", ui.diag.hotkey_label));
             }
         }
 
@@ -141,6 +146,8 @@ impl Host {
         let added = tray.add();
         if !added {
             log.info("托盘图标创建失败(Shell_NotifyIcon)。");
+        } else {
+            log.info("托盘图标已创建。");
         }
 
         let marker = SessionMarker::new(paths.session_marker.clone());
@@ -165,6 +172,8 @@ impl Host {
             marker,
             perf: PerfMeter::new(false, None),
             ui_micros: 0,
+            ui_sum_us: 0,
+            ui_frames: 0,
             recording: false,
             flyout: Flyout::new(),
             flyout_hwnd: core::ptr::null_mut(),
@@ -174,6 +183,7 @@ impl Host {
             last_dpi: 96,
             boot_at: Instant::now(),
             first_frame_logged: false,
+            hidden_state: false,
         };
         host.perf = PerfMeter::new(host.cli.perf, Some(host.log.clone()));
         host.renderer = Self::create_renderer(hwnd);
@@ -199,9 +209,11 @@ impl Host {
     pub fn set_dark_chrome(&self) {
         let dark = self.ui.theme.palette.dark;
         gui::set_dark_mode(self.hwnd, dark);
+        gui::set_border_color(self.hwnd, if dark { 0x00202020 } else { 0x00F0F0F0 });
         gui::set_round_corners(self.hwnd, !self.ui.maximized);
         if !self.flyout_hwnd.is_null() {
             gui::set_dark_mode(self.flyout_hwnd, dark);
+            gui::set_border_color(self.flyout_hwnd, if dark { 0x00202020 } else { 0x00F0F0F0 });
             gui::set_round_corners(self.flyout_hwnd, true);
         }
     }
@@ -221,6 +233,19 @@ impl Host {
         self.ui.render(renderer);
         let ok = renderer.end_frame();
         self.ui_micros = start.elapsed().as_micros() as u64;
+        if std::env::var_os("TCCG15_PERF_TRACE").is_some() {
+            self.ui_sum_us += self.ui_micros;
+            self.ui_frames += 1;
+            if self.ui_frames % 10 == 0 {
+                self.log.info(&format!(
+                    "[trace] ui avg={:.2}ms frames={}",
+                    self.ui_sum_us as f64 / 1000.0 / self.ui_frames as f64,
+                    self.ui_frames
+                ));
+                self.ui_sum_us = 0;
+                self.ui_frames = 0;
+            }
+        }
         if !ok {
             self.renderer = None;
             unsafe { tccg15_win::ffi::InvalidateRect(self.hwnd, core::ptr::null(), 0) };
@@ -375,9 +400,17 @@ impl Host {
     // Input / actions
     // ------------------------------------------------------------------
     pub fn on_mouse_move(&mut self, x: f32, y: f32) {
+        let before = self.ui.hover;
+        let history = self.ui.page == Page::History;
         let actions = self.ui.on_mouse_move(x, y);
+        let changed = self.ui.hover != before
+            || !actions.is_empty()
+            || self.ui.is_dragging()
+            || history;
         self.handle_actions(actions);
-        self.invalidate();
+        if changed {
+            self.invalidate();
+        }
     }
 
     pub fn on_mouse_down(&mut self, x: f32, y: f32, right: bool) {
@@ -634,6 +667,7 @@ impl Host {
         if let Some(engine) = &self.engine {
             engine.set_hidden(false);
         }
+        self.hidden_state = false;
         if let Some(page) = page {
             if self.ui.page != page {
                 self.ui.page = page;
@@ -657,6 +691,7 @@ impl Host {
         if let Some(engine) = &self.engine {
             engine.set_hidden(true);
         }
+        self.hidden_state = true;
         self.log.info("主窗口已隐藏到托盘,采样放宽到 3 s。");
     }
 
@@ -687,10 +722,11 @@ impl Host {
         if unsafe { tccg15_win::ffi::GetWindowRect(self.hwnd, &mut rect) } == 0 {
             return;
         }
-        self.settings.window_x = Some(rect.left);
-        self.settings.window_y = Some(rect.top);
-        self.settings.window_width = Some(rect.width().max(960));
-        self.settings.window_height = Some(rect.height().max(640));
+        let scale = gui::dpi_of(self.hwnd) as f32 / 96.0;
+        self.settings.window_x = Some((rect.left as f32 / scale).round() as i32);
+        self.settings.window_y = Some((rect.top as f32 / scale).round() as i32);
+        self.settings.window_width = Some(((rect.width() as f32 / scale).round() as i32).max(960));
+        self.settings.window_height = Some(((rect.height() as f32 / scale).round() as i32).max(640));
         self.geometry_saved = true;
     }
 
@@ -721,23 +757,26 @@ impl Host {
             .window_height
             .filter(|h| *h >= 640)
             .unwrap_or(720);
-        let mut rect = match (self.settings.window_x, self.settings.window_y) {
-            (Some(x), Some(y)) => RECT::new(x, y, x + w, y + h),
-            _ => {
-                let work = gui::work_area(self.hwnd);
-                gui::center_in_work(RECT::new(0, 0, w, h), work)
-            }
-        };
         let work = gui::work_area(self.hwnd);
-        rect = gui::clamp_rect(rect, work);
+        let w_phys = ((w as f32 * scale) as i32).min(work.width());
+        let h_phys = ((h as f32 * scale) as i32).min(work.height());
+        let rect = match (self.settings.window_x, self.settings.window_y) {
+            (Some(x), Some(y)) => {
+                let x = (x as f32 * scale) as i32;
+                let y = (y as f32 * scale) as i32;
+                RECT::new(x, y, x + w_phys, y + h_phys)
+            }
+            _ => gui::center_in_work(RECT::new(0, 0, w_phys, h_phys), work),
+        };
+        let rect = gui::clamp_rect(rect, work);
         unsafe {
             tccg15_win::ffi::SetWindowPos(
                 self.hwnd,
                 core::ptr::null_mut(),
                 rect.left,
                 rect.top,
-                (rect.width() as f32 * scale) as i32,
-                (rect.height() as f32 * scale) as i32,
+                rect.width(),
+                rect.height(),
                 SWP_NOZORDER | SWP_NOACTIVATE,
             );
         }
@@ -1047,12 +1086,18 @@ impl Host {
                 let size_kind = w as u32;
                 self.ui.maximized = unsafe { tccg15_win::ffi::IsZoomed(self.hwnd) } != 0;
                 if size_kind == SIZE_MINIMIZED {
-                    if let Some(engine) = &self.engine {
-                        engine.set_hidden(true);
+                    if !self.hidden_state {
+                        self.hidden_state = true;
+                        if let Some(engine) = &self.engine {
+                            engine.set_hidden(true);
+                        }
                     }
                 } else {
-                    if let Some(engine) = &self.engine {
-                        engine.set_hidden(false);
+                    if self.hidden_state {
+                        self.hidden_state = false;
+                        if let Some(engine) = &self.engine {
+                            engine.set_hidden(false);
+                        }
                     }
                     self.resize();
                     self.set_dark_chrome();
