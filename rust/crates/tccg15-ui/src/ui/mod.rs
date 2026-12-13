@@ -1,0 +1,1104 @@
+//! UI state, shell chrome and event routing.
+
+pub mod pages;
+pub mod widgets;
+
+use std::time::Instant;
+
+use tccg15_core::curve::CurvePoint;
+use tccg15_core::history::HistorySample;
+use tccg15_core::model::{
+    AwccDeviceStats, FanDescriptor, FanRole, ThermalSnapshot,
+};
+use tccg15_core::protocol::ThermalMode;
+use tccg15_core::settings::{AppSettings, CurvePointSetting, ThemePreference};
+use tccg15_win::types::*;
+
+use crate::render::{r, Renderer};
+use crate::theme::{resolve, Theme, FS_CAPTION, FS_H1, W_BODY, W_MEDIUM, W_SEMI};
+
+pub const RAIL_W: f32 = 78.0;
+pub const TITLE_H: f32 = 44.0;
+pub const STATUS_H: f32 = 28.0;
+pub const PAD: f32 = 26.0;
+pub const GAP: f32 = 14.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Overview,
+    Curve,
+    History,
+    Settings,
+    Diagnostics,
+}
+
+impl Page {
+    pub fn index(self) -> usize {
+        match self {
+            Page::Overview => 0,
+            Page::Curve => 1,
+            Page::History => 2,
+            Page::Settings => 3,
+            Page::Diagnostics => 4,
+        }
+    }
+    pub fn title(self) -> &'static str {
+        match self {
+            Page::Overview => "概览",
+            Page::Curve => "风扇曲线",
+            Page::History => "温度历史",
+            Page::Settings => "设置",
+            Page::Diagnostics => "诊断",
+        }
+    }
+    pub fn subtitle(self) -> &'static str {
+        match self {
+            Page::Overview => "实时温度、转速与失效保护",
+            Page::Curve => "自定义温度到占空比的映射",
+            Page::History => "最近两小时的分层趋势",
+            Page::Settings => "阈值、采样、外观与系统集成",
+            Page::Diagnostics => "风扇拓扑、通道自检与报告",
+        }
+    }
+    pub fn all() -> [Page; 5] {
+        [
+            Page::Overview,
+            Page::Curve,
+            Page::History,
+            Page::Settings,
+            Page::Diagnostics,
+        ]
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistoryRange {
+    FiveMinutes,
+    ThirtyMinutes,
+    TwoHours,
+}
+
+impl HistoryRange {
+    pub fn label(self) -> &'static str {
+        match self {
+            HistoryRange::FiveMinutes => "5 分钟",
+            HistoryRange::ThirtyMinutes => "30 分钟",
+            HistoryRange::TwoHours => "2 小时",
+        }
+    }
+    pub fn window_ms(self) -> u64 {
+        match self {
+            HistoryRange::FiveMinutes => 300_000,
+            HistoryRange::ThirtyMinutes => 1_800_000,
+            HistoryRange::TwoHours => 7_200_000,
+        }
+    }
+    pub fn required_samples(self) -> usize {
+        match self {
+            HistoryRange::FiveMinutes => 320,
+            HistoryRange::ThirtyMinutes => 1900,
+            HistoryRange::TwoHours => 7300,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct UiDiag {
+    pub backend: String,
+    pub channel_error: Option<String>,
+    pub gpu_source: Option<String>,
+    pub gpu_error: Option<String>,
+    pub fans: Vec<FanDescriptor>,
+    pub stats: AwccDeviceStats,
+    pub ustt: Option<bool>,
+    pub last_error: Option<String>,
+    pub tick_count: u64,
+    pub stalled: bool,
+    pub history_len: usize,
+    pub device_name: String,
+    pub bios: String,
+    pub version: String,
+    pub admin: bool,
+    pub simulated: bool,
+    pub safe_mode: bool,
+    pub autostart: bool,
+    pub hotkey_label: String,
+    pub data_dir: String,
+    pub log_dir: String,
+    pub uptime_ms: u64,
+}
+
+#[derive(Clone, Debug)]
+pub enum Action {
+    Navigate(Page),
+    SetMode(ThermalMode),
+    OpenCustomCurve,
+    SetTheme(ThemePreference),
+    SettingsLive(Box<AppSettings>),
+    SettingsCommit(Box<AppSettings>),
+    ToggleAutostart(bool),
+    RecordHotkey,
+    ClearHotkey,
+    SetCurveRole(FanRole),
+    SetCurveEnabled(bool),
+    SetFailSafeEnabled(bool),
+    SetTripOnSensorFailure(bool),
+    SetMotion(bool),
+    ApplyCurve {
+        role: FanRole,
+        points: Vec<CurvePointSetting>,
+        enabled: bool,
+    },
+    LoadPreset {
+        role: FanRole,
+        name: String,
+    },
+    SetRange(HistoryRange),
+    ExportCsv,
+    ExportSettings,
+    ImportSettings,
+    OpenDataDir,
+    RestartAsAdmin,
+    CopyReport,
+    Refresh,
+    Minimize,
+    Maximize,
+    Close,
+    Quit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SliderField {
+    CpuSpeed,
+    GpuSpeed,
+    CpuThreshold,
+    GpuThreshold,
+    TriggerDelay,
+    ResetDelay,
+    SamplePeriod,
+}
+
+#[derive(Clone)]
+pub enum HitKind {
+    Action(Action),
+    Slider(SliderField),
+    Curve,
+}
+
+struct Hit {
+    id: u32,
+    rect: crate::render::Rect,
+    kind: HitKind,
+}
+
+pub struct Ui {
+    pub page: Page,
+    pub theme_pref: ThemePreference,
+    pub system_light: bool,
+    pub theme: Theme,
+    pub snapshot: ThermalSnapshot,
+    pub diag: UiDiag,
+    pub settings: AppSettings,
+    pub history: Vec<HistorySample>,
+    pub range: HistoryRange,
+    pub curve_role: FanRole,
+    pub curve_points: Vec<CurvePointSetting>,
+    pub curve_enabled: bool,
+    pub recording_hotkey: bool,
+    pub status_left: String,
+    pub status_right: String,
+    pub toast: Option<(String, Instant)>,
+    pub hover: Option<u32>,
+    active: Option<(u32, HitKind, f32)>,
+    hits: Vec<Hit>,
+    next_id: u32,
+    pub scroll: f32,
+    pub scroll_max: f32,
+    pub mouse: (f32, f32),
+    pub width: f32,
+    pub height: f32,
+    pub frame: u64,
+    pub maximized: bool,
+    pub last_ui_micros: u64,
+    drag_curve_node: Option<usize>,
+    pub show_custom_hint: bool,
+}
+
+impl Ui {
+    pub fn new(settings: AppSettings, system_light: bool) -> Self {
+        let theme_pref = settings.theme;
+        let theme = resolve(theme_pref, system_light);
+        let curve_points = settings.cpu_curve.clone();
+        Self {
+            page: Page::Overview,
+            theme_pref,
+            system_light,
+            theme,
+            snapshot: ThermalSnapshot::default(),
+            diag: UiDiag::default(),
+            curve_enabled: settings.curve_enabled,
+            curve_points,
+            curve_role: FanRole::Cpu,
+            settings,
+            history: Vec::new(),
+            range: HistoryRange::FiveMinutes,
+            recording_hotkey: false,
+            status_left: "正在启动…".to_string(),
+            status_right: String::new(),
+            toast: None,
+            hover: None,
+            active: None,
+            hits: Vec::with_capacity(128),
+            next_id: 1,
+            scroll: 0.0,
+            scroll_max: 0.0,
+            mouse: (-1.0, -1.0),
+            width: 0.0,
+            height: 0.0,
+            frame: 0,
+            maximized: false,
+            last_ui_micros: 0,
+            drag_curve_node: None,
+            show_custom_hint: false,
+        }
+    }
+
+    pub fn refresh_theme(&mut self) {
+        self.theme_pref = self.settings.theme;
+        self.theme = resolve(self.theme_pref, self.system_light);
+    }
+
+    pub fn set_system_light(&mut self, light: bool) {
+        self.system_light = light;
+        if self.theme_pref == ThemePreference::System {
+            self.theme = resolve(self.theme_pref, light);
+        }
+    }
+
+    pub fn set_toast(&mut self, message: impl Into<String>) {
+        self.toast = Some((message.into(), Instant::now()));
+    }
+
+    pub fn history_need(&self) -> usize {
+        match self.page {
+            Page::Overview => 320,
+            Page::History => self.range.required_samples(),
+            _ => 0,
+        }
+    }
+
+    pub fn enter_page(&mut self, page: Page) -> Vec<Action> {
+        self.page = page;
+        self.scroll = 0.0;
+        if page == Page::Curve {
+            self.load_curve_draft();
+        }
+        vec![Action::Navigate(page)]
+    }
+
+    fn load_curve_draft(&mut self) {
+        let points = match self.curve_role {
+            FanRole::Gpu => &self.settings.gpu_curve,
+            _ => &self.settings.cpu_curve,
+        };
+        if points.len() >= 2 {
+            self.curve_points = points.clone();
+        } else {
+            let preset = tccg15_core::curve::preset(&self.settings.curve_preset);
+            self.curve_points = preset
+                .points
+                .iter()
+                .map(|p| CurvePointSetting {
+                    temp_c: p.temp_c,
+                    speed: p.speed,
+                })
+                .collect();
+        }
+    }
+
+    pub fn apply_curve_draft(&mut self) -> Vec<Action> {
+        let points = self.curve_points.clone();
+        let mut settings = self.settings.clone();
+        match self.curve_role {
+            FanRole::Gpu => settings.gpu_curve = points.clone(),
+            _ => settings.cpu_curve = points.clone(),
+        }
+        settings.curve_enabled = self.curve_enabled;
+        self.settings = settings.clone();
+        vec![Action::ApplyCurve {
+            role: self.curve_role,
+            points,
+            enabled: self.curve_enabled,
+        }]
+    }
+
+    // ------------------------------------------------------------------
+    // Rendering
+    // ------------------------------------------------------------------
+
+    pub fn render(&mut self, out: &mut Renderer) {
+        self.frame += 1;
+        self.width = out.width();
+        self.height = out.height();
+        self.hits.clear();
+        self.next_id = 1;
+
+        let palette = self.theme.palette;
+        out.clear(palette.field_bottom);
+        out.fill_gradient(
+            r(0.0, 0.0, self.width, self.height),
+            palette.field_top,
+            palette.field_bottom,
+        );
+
+        self.draw_rail(out);
+        self.draw_title_bar(out);
+        self.draw_header(out);
+
+        let page_rect = r(PAD + RAIL_W, TITLE_H + 74.0, self.width - RAIL_W - PAD * 2.0, self.height - TITLE_H - STATUS_H - 74.0 - PAD * 0.6);
+        match self.page {
+            Page::Overview => self.render_overview(out, page_rect),
+            Page::Curve => self.render_curve(out, page_rect),
+            Page::History => self.render_history(out, page_rect),
+            Page::Settings => self.render_settings(out, page_rect),
+            Page::Diagnostics => self.render_diagnostics(out, page_rect),
+        }
+
+        self.draw_status_bar(out);
+        self.draw_toast(out);
+    }
+
+    fn hit(&mut self, rect: crate::render::Rect, kind: HitKind) -> u32 {
+        let id = self.next_id;
+        self.next_id += 1;
+        let hovered = self.mouse.0 >= rect.left
+            && self.mouse.0 < rect.right
+            && self.mouse.1 >= rect.top
+            && self.mouse.1 < rect.bottom;
+        if hovered {
+            self.hover = Some(id);
+        }
+        self.hits.push(Hit { id, rect, kind });
+        id
+    }
+
+    fn is_hover(&self, id: u32) -> bool {
+        self.hover == Some(id)
+    }
+
+    fn is_active(&self, id: u32) -> bool {
+        matches!(&self.active, Some((active, _, _)) if *active == id)
+    }
+
+    fn draw_rail(&mut self, out: &mut Renderer) {
+        let p = self.theme.palette;
+        let rail = r(0.0, 0.0, RAIL_W, self.height);
+        out.fill_rect(rail, p.rail);
+        out.line(RAIL_W - 0.5, 0.0, RAIL_W - 0.5, self.height, 1.0, p.stroke);
+
+        // Brand mark: a thermal diamond with a hot core.
+        let cx = RAIL_W * 0.5;
+        let cy = 24.0;
+        out.fill_circle(cx, cy, 9.0, p.accent_soft);
+        out.stroke_circle(cx, cy, 9.0, 1.2, p.accent);
+        out.fill_circle(cx, cy, 3.0, self.theme.mode_color(self.snapshot.mode));
+
+        for (i, page) in Page::all().iter().enumerate() {
+            let y = 64.0 + i as f32 * 52.0;
+            let rect = r(13.0, y, RAIL_W - 26.0, 44.0);
+            let selected = self.page == *page;
+            let id = self.hit(rect, HitKind::Action(Action::Navigate(*page)));
+            if selected {
+                out.fill_rr(rect, 10.0, p.accent_soft);
+                out.fill_rr(
+                    r(rect.left - 1.0, rect.top + 10.0, 2.5, rect.height() - 20.0),
+                    1.2,
+                    self.theme.mode_color(self.snapshot.mode),
+                );
+            } else if self.is_hover(id) {
+                out.fill_rr(rect, 10.0, p.hover);
+            }
+            let color = if selected {
+                self.theme.mode_color(self.snapshot.mode)
+            } else if self.is_hover(id) {
+                p.text
+            } else {
+                p.text_secondary
+            };
+            self.draw_nav_icon(out, i, cx, y + 22.0, color);
+        }
+
+        // Bottom: health dot.
+        let bottom_y = self.height - 46.0;
+        let health = self.snapshot.health;
+        out.fill_circle(cx, bottom_y, 4.0, self.theme.health_color(health));
+    }
+
+    fn draw_nav_icon(&mut self, out: &mut Renderer, index: usize, cx: f32, cy: f32, color: crate::theme::Color) {
+        let s = 14.0;
+        match index {
+            0 => {
+                // four cells
+                for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                    let x = cx + dx * 4.5 - 3.0;
+                    let y = cy + dy * 4.5 - 3.0;
+                    out.stroke_rr(r(x, y, 6.0, 6.0), 1.4, 1.3, color);
+                }
+            }
+            1 => {
+                let pts = [
+                    (cx - 7.0, cy + 5.0),
+                    (cx - 3.0, cy - 2.0),
+                    (cx + 1.0, cy + 1.0),
+                    (cx + 7.0, cy - 6.0),
+                ];
+                out.polyline(&pts, 1.5, color);
+                out.fill_circle(cx + 7.0, cy - 6.0, 1.6, color);
+            }
+            2 => {
+                let pts = [
+                    (cx - 8.0, cy + 5.0),
+                    (cx - 4.0, cy - 2.0),
+                    (cx, cy + 1.0),
+                    (cx + 4.0, cy - 6.0),
+                    (cx + 8.0, cy + 4.0),
+                ];
+                out.polyline(&pts, 1.5, color);
+            }
+            3 => {
+                out.line(cx - 7.0, cy - 4.0, cx + 7.0, cy - 4.0, 1.4, color);
+                out.line(cx - 7.0, cy + 4.0, cx + 7.0, cy + 4.0, 1.4, color);
+                out.fill_circle(cx - 2.0, cy - 4.0, 2.0, color);
+                out.fill_circle(cx + 3.0, cy + 4.0, 2.0, color);
+            }
+            _ => {
+                let pts = [
+                    (cx - 8.0, cy),
+                    (cx - 4.0, cy),
+                    (cx - 1.5, cy - 5.0),
+                    (cx + 1.5, cy + 5.0),
+                    (cx + 4.0, cy),
+                    (cx + 8.0, cy),
+                ];
+                out.polyline(&pts, 1.5, color);
+            }
+        }
+        let _ = s;
+    }
+
+    fn draw_title_bar(&mut self, out: &mut Renderer) {
+        let p = self.theme.palette;
+        let y0 = 0.0;
+        if self.height > TITLE_H + STATUS_H {
+            out.line(RAIL_W, TITLE_H - 0.5, self.width, TITLE_H - 0.5, 1.0, p.stroke);
+        }
+        let x = RAIL_W + 18.0;
+        out.text_left(
+            "TCC-G15",
+            x,
+            y0,
+            120.0,
+            TITLE_H,
+            14.0,
+            W_SEMI,
+            p.text,
+        );
+        out.text_left(
+            "MODERN · RUST",
+            x + 78.0,
+            y0,
+            140.0,
+            TITLE_H,
+            9.5,
+            W_MEDIUM,
+            p.text_tertiary,
+        );
+
+        // Device / health pill.
+        let health = self.snapshot.health;
+        let pill_w = 132.0;
+        let pill = r(
+            self.width - 3.0 * 44.0 - pill_w - 18.0,
+            11.0,
+            pill_w,
+            22.0,
+        );
+        out.fill_rr(pill, 11.0, p.card);
+        out.stroke_rr(pill, 11.0, 1.0, p.stroke);
+        out.fill_circle(pill.left + 12.0, pill.top + 11.0, 3.5, self.theme.health_color(health));
+        out.text_left(
+            self.theme.health_text(health),
+            pill.left + 21.0,
+            pill.top,
+            pill_w - 28.0,
+            pill.height(),
+            10.5,
+            W_BODY,
+            p.text_secondary,
+        );
+
+        // Window buttons.
+        for i in 0..3 {
+            let bx = self.width - 3.0 * 44.0 + i as f32 * 44.0;
+            let rect = r(bx, 0.0, 44.0, TITLE_H);
+            let action = match i {
+                0 => Action::Minimize,
+                1 => Action::Maximize,
+                _ => Action::Close,
+            };
+            let id = self.hit(rect, HitKind::Action(action));
+            let danger_hover = i == 2 && self.is_hover(id);
+            if danger_hover {
+                out.fill_rect(rect, p.danger);
+            } else if self.is_hover(id) {
+                out.fill_rect(rect, p.hover);
+            }
+            let color = if danger_hover { p.on_accent } else { p.text_secondary };
+            let cx = bx + 22.0;
+            let cy = TITLE_H * 0.5;
+            match i {
+                0 => out.line(cx - 5.0, cy + 3.0, cx + 5.0, cy + 3.0, 1.3, color),
+                1 => {
+                    if self.maximized {
+                        // restore icon
+                        out.stroke_rr(r(cx - 4.5, cy - 4.5, 7.5, 7.5), 1.0, 1.1, color);
+                        out.stroke_rr(r(cx - 1.5, cy - 1.5, 7.5, 7.5), 1.0, 1.1, color);
+                    } else {
+                        out.stroke_rr(r(cx - 5.0, cy - 5.0, 10.0, 10.0), 1.0, 1.1, color);
+                    }
+                }
+                _ => {
+                    out.line(cx - 5.0, cy - 5.0, cx + 5.0, cy + 5.0, 1.3, color);
+                    out.line(cx + 5.0, cy - 5.0, cx - 5.0, cy + 5.0, 1.3, color);
+                }
+            }
+        }
+    }
+
+    fn draw_header(&mut self, out: &mut Renderer) {
+        let p = self.theme.palette;
+        let x = RAIL_W + PAD;
+        let y = TITLE_H + 12.0;
+        let w = self.width - RAIL_W - PAD * 2.0;
+        out.text_left(
+            self.page.title(),
+            x,
+            y,
+            w * 0.55,
+            34.0,
+            FS_H1,
+            W_SEMI,
+            p.text,
+        );
+        out.text_left(
+            self.page.subtitle(),
+            x,
+            y + 32.0,
+            w * 0.55,
+            18.0,
+            FS_CAPTION,
+            W_BODY,
+            p.text_tertiary,
+        );
+
+        // Mode segmented control.
+        self.draw_mode_segment(out, x + w - 258.0, y + 2.0, 258.0, 34.0);
+    }
+
+    pub(crate) fn draw_mode_segment(
+        &mut self,
+        out: &mut Renderer,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+    ) {
+        let p = self.theme.palette;
+        let bg = r(x, y, w, h);
+        out.fill_rr(bg, 10.0, p.card);
+        out.stroke_rr(bg, 10.0, 1.0, p.stroke);
+        let inner_w = (w - 4.0) / 3.0;
+        for (i, mode) in [
+            ThermalMode::Custom,
+            ThermalMode::Balanced,
+            ThermalMode::GMode,
+        ]
+        .iter()
+        .enumerate()
+        {
+            let rect = r(x + 2.0 + i as f32 * inner_w, y + 2.0, inner_w, h - 4.0);
+            let action = if *mode == ThermalMode::Custom {
+                Action::OpenCustomCurve
+            } else {
+                Action::SetMode(*mode)
+            };
+            let id = self.hit(rect, HitKind::Action(action));
+            let selected = self.snapshot.mode == *mode;
+            if selected {
+                out.fill_rr(rect, 8.0, self.theme.mode_color(*mode));
+            } else if self.is_hover(id) {
+                out.fill_rr(rect, 8.0, p.hover);
+            }
+            let color = if selected {
+                p.on_accent
+            } else if self.is_hover(id) {
+                p.text
+            } else {
+                p.text_secondary
+            };
+            let label = match mode {
+                ThermalMode::Custom => "自定义",
+                ThermalMode::Balanced => "均衡",
+                _ => "G 模式",
+            };
+            out.text(
+                label,
+                rect,
+                12.0,
+                if selected { W_SEMI } else { W_BODY },
+                color,
+                2,
+                false,
+            );
+        }
+    }
+
+    fn draw_status_bar(&mut self, out: &mut Renderer) {
+        let p = self.theme.palette;
+        let y = self.height - STATUS_H;
+        out.line(RAIL_W, y + 0.5, self.width, y + 0.5, 1.0, p.stroke);
+        let x = RAIL_W + PAD;
+        out.text_left(
+            &self.status_left,
+            x,
+            y,
+            self.width - RAIL_W - PAD * 2.0 - 360.0,
+            STATUS_H,
+            10.5,
+            W_BODY,
+            p.text_tertiary,
+        );
+        out.text_right(
+            &self.status_right,
+            self.width - PAD - 320.0,
+            y,
+            320.0,
+            STATUS_H,
+            10.5,
+            W_BODY,
+            p.text_tertiary,
+        );
+    }
+
+    fn draw_toast(&mut self, out: &mut Renderer) {
+        let Some((message, at)) = &self.toast else {
+            return;
+        };
+        if at.elapsed().as_secs_f32() > 3.0 {
+            self.toast = None;
+            return;
+        }
+        let p = self.theme.palette;
+        let width = (message.chars().count() as f32 * 8.0 + 32.0).clamp(160.0, 460.0);
+        let rect = r(
+            self.width - width - PAD,
+            TITLE_H + 12.0,
+            width,
+            34.0,
+        );
+        out.fill_rr(rect, 10.0, p.card_alt);
+        out.stroke_rr(rect, 10.0, 1.0, p.stroke);
+        out.fill_rr(r(rect.left, rect.top + 8.0, 3.0, 18.0), 1.5, self.theme.mode_color(self.snapshot.mode));
+        out.text_left(
+            message,
+            rect.left + 14.0,
+            rect.top,
+            width - 22.0,
+            rect.height(),
+            11.5,
+            W_BODY,
+            p.text,
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // Input
+    // ------------------------------------------------------------------
+
+    pub fn on_mouse_move(&mut self, x: f32, y: f32) -> Vec<Action> {
+        self.mouse = (x, y);
+        let mut actions = Vec::new();
+        let mut hover = None;
+        for hit in &self.hits {
+            if x >= hit.rect.left && x < hit.rect.right && y >= hit.rect.top && y < hit.rect.bottom {
+                hover = Some(hit.id);
+            }
+        }
+        self.hover = hover;
+
+        if let Some((_, kind, start_x)) = self.active.clone() {
+            match kind {
+                HitKind::Slider(field) => {
+                    let rect = self
+                        .hits
+                        .iter()
+                        .find(|h| matches!(h.kind, HitKind::Slider(f) if f == field))
+                        .map(|h| h.rect);
+                    if let Some(rect) = rect {
+                        if let Some(value) = self.slider_value(field, rect, x) {
+                            self.apply_slider(field, value);
+                            actions.push(Action::SettingsLive(Box::new(self.settings.clone())));
+                        }
+                    }
+                }
+                HitKind::Curve => {
+                    if let Some(index) = self.drag_curve_node {
+                        self.drag_curve(index, x, y);
+                    }
+                }
+                _ => {}
+            }
+            let _ = start_x;
+        }
+        actions
+    }
+
+    pub fn on_mouse_leave(&mut self) {
+        self.hover = None;
+        self.mouse = (-1.0, -1.0);
+    }
+
+    pub fn on_mouse_down(&mut self, x: f32, y: f32, right: bool) -> Vec<Action> {
+        let mut actions = Vec::new();
+        if right {
+            return self.on_right_click(x, y);
+        }
+        self.mouse = (x, y);
+        let hit = self
+            .hits
+            .iter()
+            .rev()
+            .find(|h| x >= h.rect.left && x < h.rect.right && y >= h.rect.top && y < h.rect.bottom)
+            .map(|h| (h.id, h.kind.clone(), h.rect));
+        let Some((id, kind, rect)) = hit else {
+            return actions;
+        };
+        match kind {
+            HitKind::Action(action) => {
+                // Immediate actions; sliders and curve are handled below.
+                actions.extend(self.run_action(action));
+            }
+            HitKind::Slider(field) => {
+                self.active = Some((id, HitKind::Slider(field), rect.left));
+                if let Some(value) = self.slider_value(field, rect, x) {
+                    self.apply_slider(field, value);
+                    actions.push(Action::SettingsLive(Box::new(self.settings.clone())));
+                }
+            }
+            HitKind::Curve => {
+                self.active = Some((id, HitKind::Curve, rect.left));
+                if let Some(index) = self.curve_hit(x, y, true) {
+                    self.drag_curve_node = Some(index);
+                }
+                actions.push(Action::SettingsLive(Box::new(self.settings.clone())));
+            }
+        }
+        actions
+    }
+
+    pub fn on_mouse_up(&mut self, _x: f32, _y: f32) -> Vec<Action> {
+        let mut actions = Vec::new();
+        if let Some((_, kind, _)) = self.active.take() {
+            match kind {
+                HitKind::Slider(_) => {
+                    actions.push(Action::SettingsCommit(Box::new(self.settings.clone())));
+                }
+                HitKind::Curve => {
+                    self.drag_curve_node = None;
+                    actions.push(Action::SettingsCommit(Box::new(self.settings.clone())));
+                }
+                _ => {}
+            }
+        }
+        actions
+    }
+
+    fn on_right_click(&mut self, x: f32, y: f32) -> Vec<Action> {
+        let mut actions = Vec::new();
+        if self.page == Page::Curve {
+            if let Some(index) = self.curve_hit(x, y, false) {
+                if self.curve_points.len() > 2 {
+                    self.curve_points.remove(index);
+                    actions.push(Action::SettingsLive(Box::new(self.settings.clone())));
+                }
+            }
+        }
+        actions
+    }
+
+    pub fn on_wheel(&mut self, delta: f32) -> bool {
+        if !matches!(self.page, Page::Settings | Page::Diagnostics) {
+            return false;
+        }
+        let before = self.scroll;
+        self.scroll = (self.scroll - delta * 42.0).clamp(0.0, self.scroll_max);
+        (self.scroll - before).abs() > 0.01
+    }
+
+    pub fn on_key(&mut self, vk: i32, ctrl: bool) -> Vec<Action> {
+        if self.recording_hotkey {
+            return Vec::new();
+        }
+        if ctrl && (0x31..=0x35).contains(&vk) {
+            let page = Page::all()[(vk - 0x31) as usize];
+            return self.switch_page(page);
+        }
+        if vk == VK_ESCAPE {
+            if self.page == Page::Curve {
+                return self.switch_page(Page::Overview);
+            }
+        }
+        Vec::new()
+    }
+
+    fn switch_page(&mut self, page: Page) -> Vec<Action> {
+        if self.page == page {
+            return Vec::new();
+        }
+        self.page = page;
+        self.scroll = 0.0;
+        if page == Page::Curve {
+            self.load_curve_draft();
+        }
+        vec![Action::Navigate(page)]
+    }
+
+    fn run_action(&mut self, action: Action) -> Vec<Action> {
+        match action {
+            Action::Navigate(page) => {
+                if self.page != page {
+                    self.page = page;
+                    self.scroll = 0.0;
+                    if page == Page::Curve {
+                        self.load_curve_draft();
+                    }
+                }
+                vec![Action::Navigate(page)]
+            }
+            Action::SetMode(mode) => {
+                self.settings.mode = mode;
+                vec![Action::SetMode(mode)]
+            }
+            Action::OpenCustomCurve => {
+                self.page = Page::Curve;
+                self.show_custom_hint = true;
+                self.load_curve_draft();
+                vec![Action::OpenCustomCurve]
+            }
+            Action::SetTheme(pref) => {
+                self.settings.theme = pref;
+                self.theme_pref = pref;
+                self.theme = resolve(pref, self.system_light);
+                vec![
+                    Action::SetTheme(pref),
+                    Action::SettingsCommit(Box::new(self.settings.clone())),
+                ]
+            }
+            Action::SetCurveRole(role) => {
+                self.curve_role = role;
+                self.load_curve_draft();
+                vec![Action::SetCurveRole(role)]
+            }
+            Action::LoadPreset { role, name } => {
+                self.curve_role = role;
+                self.curve_points = tccg15_core::curve::preset(&name)
+                    .points
+                    .iter()
+                    .map(|p| CurvePointSetting {
+                        temp_c: p.temp_c,
+                        speed: p.speed,
+                    })
+                    .collect();
+                vec![Action::LoadPreset { role, name }]
+            }
+            Action::SetRange(range) => {
+                self.range = range;
+                vec![Action::SetRange(range)]
+            }
+            Action::SetCurveEnabled(value) => {
+                self.curve_enabled = value;
+                self.settings.curve_enabled = value;
+                vec![
+                    Action::SetCurveEnabled(value),
+                    Action::SettingsLive(Box::new(self.settings.clone())),
+                ]
+            }
+            Action::SetFailSafeEnabled(value) => {
+                self.settings.fail_safe_enabled = value;
+                vec![
+                    Action::SetFailSafeEnabled(value),
+                    Action::SettingsCommit(Box::new(self.settings.clone())),
+                ]
+            }
+            Action::SetTripOnSensorFailure(value) => {
+                self.settings.trip_on_sensor_failure = value;
+                vec![
+                    Action::SetTripOnSensorFailure(value),
+                    Action::SettingsCommit(Box::new(self.settings.clone())),
+                ]
+            }
+            Action::SetMotion(value) => {
+                self.settings.motion_enabled = value;
+                vec![
+                    Action::SetMotion(value),
+                    Action::SettingsCommit(Box::new(self.settings.clone())),
+                ]
+            }
+            Action::ToggleAutostart(value) => {
+                self.diag.autostart = value;
+                vec![Action::ToggleAutostart(value)]
+            }
+            other => vec![other],
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Curve editing helpers
+    // ------------------------------------------------------------------
+
+    fn curve_plot(&self) -> crate::render::Rect {
+        let page = self.page_rect();
+        let left_w = page.width() * 0.62 - GAP;
+        r(page.left + 18.0, page.top + 70.0, left_w - 36.0, page.height() - 190.0)
+    }
+
+    fn curve_hit(&mut self, x: f32, y: f32, create: bool) -> Option<usize> {
+        let plot = self.curve_plot();
+        let mut nearest: Option<(usize, f32)> = None;
+        for (i, p) in self.curve_points.iter().enumerate() {
+            let px = temp_to_x(plot, p.temp_c);
+            let py = speed_to_y(plot, p.speed);
+            let d = ((px - x).powi(2) + (py - y).powi(2)).sqrt();
+            if d < 12.0 && nearest.map(|(_, best)| d < best).unwrap_or(true) {
+                nearest = Some((i, d));
+            }
+        }
+        if nearest.is_some() {
+            return nearest.map(|(i, _)| i);
+        }
+        if create && plot.contains(x, y) {
+            let temp = (x_to_temp(plot, x) / 5.0).round() as i32 * 5;
+            let speed = (y_to_speed(plot, y) / 5.0).round() as i32 * 5;
+            let temp = temp.clamp(35, 100);
+            let speed = speed.clamp(0, 100);
+            let firmware = (speed as f32 * 255.0 / 100.0).round() as i32;
+            let mut points = self.curve_points.clone();
+            points.push(CurvePointSetting {
+                temp_c: temp,
+                speed: firmware,
+            });
+            points.sort_by_key(|p| p.temp_c);
+            self.curve_points = points;
+            return self
+                .curve_points
+                .iter()
+                .position(|p| p.temp_c == temp);
+        }
+        None
+    }
+
+    fn drag_curve(&mut self, index: usize, x: f32, y: f32) {
+        let plot = self.curve_plot();
+        let temp = (x_to_temp(plot, x) / 5.0).round() as i32 * 5;
+        let speed = (y_to_speed(plot, y) / 5.0).round() as i32 * 5;
+        let firmware = (speed.clamp(0, 100) as f32 * 255.0 / 100.0).round() as i32;
+        let temp = temp.clamp(35, 100);
+        let lo = if index > 0 {
+            self.curve_points[index - 1].temp_c + 5
+        } else {
+            35
+        };
+        let hi = if index + 1 < self.curve_points.len() {
+            self.curve_points[index + 1].temp_c - 5
+        } else {
+            100
+        };
+        let temp = temp.clamp(lo.min(100), hi.max(35));
+        if let Some(point) = self.curve_points.get_mut(index) {
+            point.speed = firmware;
+            point.temp_c = temp;
+        }
+    }
+
+    pub(crate) fn page_rect(&self) -> crate::render::Rect {
+        r(
+            RAIL_W + PAD,
+            TITLE_H + 74.0,
+            self.width - RAIL_W - PAD * 2.0,
+            self.height - TITLE_H - STATUS_H - 74.0 - PAD * 0.6,
+        )
+    }
+
+    // Slider plumbing ---------------------------------------------------
+
+    fn slider_value(
+        &self,
+        field: SliderField,
+        rect: crate::render::Rect,
+        x: f32,
+    ) -> Option<i32> {
+        let (min, max, step) = slider_spec(field);
+        let t = ((x - rect.left) / rect.width()).clamp(0.0, 1.0);
+        let raw = min as f32 + t * (max - min) as f32;
+        let stepped = ((raw / step as f32).round() as i32) * step;
+        Some(stepped.clamp(min, max))
+    }
+
+    fn apply_slider(&mut self, field: SliderField, value: i32) {
+        match field {
+            SliderField::CpuSpeed => self.settings.cpu_fan_speed = value,
+            SliderField::GpuSpeed => self.settings.gpu_fan_speed = value,
+            SliderField::CpuThreshold => self.settings.cpu_threshold_c = value,
+            SliderField::GpuThreshold => self.settings.gpu_threshold_c = value,
+            SliderField::TriggerDelay => self.settings.trigger_delay_seconds = value,
+            SliderField::ResetDelay => self.settings.reset_delay_seconds = value,
+            SliderField::SamplePeriod => self.settings.sample_period_ms = value,
+        }
+    }
+}
+
+pub fn slider_spec(field: SliderField) -> (i32, i32, i32) {
+    match field {
+        SliderField::CpuSpeed | SliderField::GpuSpeed => (0, 255, 5),
+        SliderField::CpuThreshold => (60, 100, 1),
+        SliderField::GpuThreshold => (60, 95, 1),
+        SliderField::TriggerDelay => (3, 30, 1),
+        SliderField::ResetDelay => (10, 300, 10),
+        SliderField::SamplePeriod => (500, 5000, 250),
+    }
+}
+
+pub fn temp_to_x(plot: crate::render::Rect, temp_c: i32) -> f32 {
+    plot.left + (temp_c.clamp(35, 100) - 35) as f32 / 65.0 * plot.width()
+}
+
+pub fn x_to_temp(plot: crate::render::Rect, x: f32) -> f32 {
+    35.0 + ((x - plot.left) / plot.width()) * 65.0
+}
+
+pub fn speed_to_y(plot: crate::render::Rect, firmware: i32) -> f32 {
+    let pct = firmware as f32 / 255.0;
+    plot.bottom - pct * plot.height()
+}
+
+pub fn y_to_speed(plot: crate::render::Rect, y: f32) -> f32 {
+    ((plot.bottom - y) / plot.height()) * 100.0
+}
+
+#[allow(dead_code)]
+fn curve_point_from(p: &CurvePoint) -> CurvePointSetting {
+    CurvePointSetting {
+        temp_c: p.temp_c,
+        speed: p.speed,
+    }
+}

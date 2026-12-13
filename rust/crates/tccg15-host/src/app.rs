@@ -1,0 +1,1319 @@
+//! Composition root: window, UI, engine, tray, hotkeys and persistence.
+
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use tccg15_app::autostart;
+use tccg15_app::engine::{spawn, Backend, EngineHandle, EngineOptions};
+use tccg15_app::fans_cache;
+use tccg15_app::hotkey::HotkeyService;
+use tccg15_app::log::Log;
+use tccg15_app::paths::DataPaths;
+use tccg15_app::perf::PerfMeter;
+use tccg15_app::session_marker::SessionMarker;
+use tccg15_app::store::SettingsStore;
+use tccg15_core::history::{take_window, HistoryBuffer, HistorySample};
+use tccg15_core::model::{ChannelHealth, ThermalSnapshot};
+use tccg15_core::protocol::ThermalMode;
+use tccg15_core::settings::{AppSettings, ThemePreference};
+use tccg15_ui::render::Renderer;
+use tccg15_ui::{Action, Page, Ui};
+use tccg15_win::gui;
+use tccg15_win::input::hotkey_label;
+use tccg15_win::shell::TrayIcon;
+use tccg15_win::sys;
+use tccg15_win::types::*;
+
+use crate::cli::Cli;
+use crate::device_info::DeviceInfo;
+use crate::elevate;
+use crate::flyout::{Flyout, FLYOUT_H, FLYOUT_W};
+use crate::tray_icon::TrayIcons;
+
+pub const WM_SNAPSHOT: u32 = WM_APP + 1;
+pub const WM_TRAY_CALLBACK: u32 = WM_APP + 2;
+pub const WM_SMOKE_QUIT: u32 = WM_APP + 3;
+pub const FLYOUT_CLASS: &str = "TccG15Flyout";
+const TRAY_ID: u32 = 1;
+
+pub fn time_label() -> String {
+    tccg15_app::log::timestamp()
+}
+
+pub fn stamp_for_file() -> String {
+    let st = sys::local_time();
+    format!(
+        "{:04}{:02}{:02}-{:02}{:02}{:02}",
+        st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond
+    )
+}
+
+pub struct Host {
+    pub hwnd: HWND,
+    pub cli: Cli,
+    pub ui: Ui,
+    pub renderer: Option<Renderer>,
+    engine: Option<EngineHandle>,
+    settings: AppSettings,
+    store: SettingsStore,
+    paths: DataPaths,
+    log: Arc<Log>,
+    history: Arc<Mutex<HistoryBuffer>>,
+    tray: Option<TrayIcon>,
+    tray_icons: TrayIcons,
+    last_tip: String,
+    last_icon_key: (u32, i32, u8, bool),
+    hotkey: HotkeyService,
+    marker: SessionMarker,
+    perf: PerfMeter,
+    ui_micros: u64,
+    recording: bool,
+    flyout: Flyout,
+    pub flyout_hwnd: HWND,
+    flyout_renderer: Option<Renderer>,
+    pub quitting: bool,
+    geometry_saved: bool,
+    last_dpi: u32,
+    boot_at: Instant,
+    first_frame_logged: bool,
+}
+
+impl Host {
+    pub fn new(
+        hwnd: HWND,
+        cli: Cli,
+        paths: DataPaths,
+        log: Arc<Log>,
+        settings: AppSettings,
+        store: SettingsStore,
+    ) -> Self {
+        let history = Arc::new(Mutex::new(HistoryBuffer::new(7200)));
+        let cached_fans = fans_cache::load(&paths.fans_cache);
+        let hwnd_value = hwnd as usize;
+        let on_update: Box<dyn Fn() + Send> = Box::new(move || unsafe {
+            tccg15_win::ffi::PostMessageW(hwnd_value as HWND, WM_SNAPSHOT, 0, 0);
+        });
+        let engine = spawn(EngineOptions {
+            backend: if cli.simulate {
+                Backend::Simulated { sine: true }
+            } else {
+                Backend::Real
+            },
+            settings: settings.clone(),
+            history: history.clone(),
+            cached_fans,
+            fans_cache_path: Some(paths.fans_cache.clone()),
+            safe_mode: cli.safe_mode,
+            log: log.clone(),
+            on_update,
+        });
+
+        let system_light = sys::system_prefers_light();
+        let mut ui = Ui::new(settings.clone(), system_light);
+        let device = DeviceInfo::read();
+        ui.diag.device_name = device.display_name();
+        ui.diag.bios = device.bios_label();
+        ui.diag.version = env!("CARGO_PKG_VERSION").to_string();
+        ui.diag.admin = sys::is_admin();
+        ui.diag.simulated = cli.simulate;
+        ui.diag.safe_mode = cli.safe_mode;
+        ui.diag.backend = if cli.simulate { "模拟".into() } else { "WMI".into() };
+        ui.diag.data_dir = paths.dir.display().to_string();
+        ui.diag.log_dir = paths.log_dir.display().to_string();
+        ui.diag.autostart = autostart::is_enabled();
+        ui.diag.hotkey_label = if settings.hot_key_enabled {
+            hotkey_label(settings.hot_key_vk as u32, settings.hot_key_modifiers as u32)
+        } else {
+            "已关闭".to_string()
+        };
+
+        let mut hotkey = HotkeyService::new(hwnd);
+        if settings.hot_key_enabled {
+            if let Err(error) = hotkey.register(settings.hot_key_vk as u32, settings.hot_key_modifiers as u32) {
+                log.info(&format!("热键注册失败:{error}"));
+                ui.set_toast(error.clone());
+                ui.diag.hotkey_label = format!("不可用({error})");
+            }
+        }
+
+        let mut tray = TrayIcon::new(hwnd, TRAY_ID, WM_TRAY_CALLBACK);
+        let icons = TrayIcons::new();
+        let added = tray.add();
+        if !added {
+            log.info("托盘图标创建失败(Shell_NotifyIcon)。");
+        }
+
+        let marker = SessionMarker::new(paths.session_marker.clone());
+        marker.write(settings.mode);
+
+        let mut host = Self {
+            hwnd,
+            cli,
+            ui,
+            renderer: None,
+            engine: Some(engine),
+            settings,
+            store,
+            paths,
+            log,
+            history,
+            tray: if added { Some(tray) } else { None },
+            tray_icons: icons,
+            last_tip: String::new(),
+            last_icon_key: (0, -999, 0, false),
+            hotkey,
+            marker,
+            perf: PerfMeter::new(false, None),
+            ui_micros: 0,
+            recording: false,
+            flyout: Flyout::new(),
+            flyout_hwnd: core::ptr::null_mut(),
+            flyout_renderer: None,
+            quitting: false,
+            geometry_saved: false,
+            last_dpi: 96,
+            boot_at: Instant::now(),
+            first_frame_logged: false,
+        };
+        host.perf = PerfMeter::new(host.cli.perf, Some(host.log.clone()));
+        host.renderer = Self::create_renderer(hwnd);
+        host.sync();
+        host.sync_tray_icon(true);
+        host.log.info("Host 初始化完成(渲染器就绪)。");
+        host
+    }
+
+    fn create_renderer(hwnd: HWND) -> Option<Renderer> {
+        let mut rc = RECT::default();
+        unsafe { tccg15_win::ffi::GetClientRect(hwnd, &mut rc) };
+        let dpi = gui::dpi_of(hwnd);
+        match Renderer::new(hwnd, rc.width().max(1) as u32, rc.height().max(1) as u32, dpi) {
+            Ok(renderer) => Some(renderer),
+            Err(error) => {
+                let _ = &error;
+                None
+            }
+        }
+    }
+
+    pub fn set_dark_chrome(&self) {
+        let dark = self.ui.theme.palette.dark;
+        gui::set_dark_mode(self.hwnd, dark);
+        gui::set_round_corners(self.hwnd, !self.ui.maximized);
+        if !self.flyout_hwnd.is_null() {
+            gui::set_dark_mode(self.flyout_hwnd, dark);
+            gui::set_round_corners(self.flyout_hwnd, true);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Rendering
+    // ------------------------------------------------------------------
+    pub fn paint(&mut self) {
+        if self.renderer.is_none() {
+            self.renderer = Self::create_renderer(self.hwnd);
+        }
+        let Some(renderer) = self.renderer.as_mut() else {
+            return;
+        };
+        let start = Instant::now();
+        renderer.begin_frame();
+        self.ui.render(renderer);
+        let ok = renderer.end_frame();
+        self.ui_micros = start.elapsed().as_micros() as u64;
+        if !ok {
+            self.renderer = None;
+            unsafe { tccg15_win::ffi::InvalidateRect(self.hwnd, core::ptr::null(), 0) };
+        } else if !self.first_frame_logged {
+            self.first_frame_logged = true;
+            self.log.info(&format!(
+                "首帧渲染完成:{} ms",
+                self.boot_at.elapsed().as_millis()
+            ));
+        }
+        self.perf.tick(
+            self.ui_micros,
+            self.ui.snapshot.sequence,
+            self.ui.diag.history_len,
+        );
+    }
+
+    pub fn resize(&mut self) {
+        let mut rc = RECT::default();
+        unsafe { tccg15_win::ffi::GetClientRect(self.hwnd, &mut rc) };
+        let dpi = gui::dpi_of(self.hwnd);
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.resize(rc.width().max(1) as u32, rc.height().max(1) as u32, dpi);
+        }
+        self.last_dpi = dpi;
+        unsafe { tccg15_win::ffi::InvalidateRect(self.hwnd, core::ptr::null(), 0) };
+    }
+
+    pub fn invalidate(&self) {
+        unsafe { tccg15_win::ffi::InvalidateRect(self.hwnd, core::ptr::null(), 0) };
+    }
+
+    // ------------------------------------------------------------------
+    // Engine sync
+    // ------------------------------------------------------------------
+    pub fn on_snapshot(&mut self) {
+        self.sync();
+        self.invalidate();
+        if self.flyout.open && !self.flyout_hwnd.is_null() {
+            unsafe { tccg15_win::ffi::InvalidateRect(self.flyout_hwnd, core::ptr::null(), 0) };
+        }
+    }
+
+    pub fn sync(&mut self) {
+        let Some(engine) = &self.engine else {
+            return;
+        };
+        let snapshot: ThermalSnapshot = engine.snapshot();
+        let diag = engine.diag();
+        self.ui.snapshot = snapshot;
+        self.ui.diag.backend = diag.backend.clone();
+        self.ui.diag.channel_error = diag.channel_error.clone();
+        self.ui.diag.gpu_source = diag.gpu_source.clone();
+        self.ui.diag.gpu_error = diag.gpu_error.clone();
+        self.ui.diag.fans = diag.fans.clone();
+        self.ui.diag.stats = diag.stats.clone();
+        self.ui.diag.ustt = diag.ustt_balanced_works;
+        self.ui.diag.last_error = diag.last_error.clone();
+        self.ui.diag.tick_count = diag.tick_count;
+        self.ui.diag.stalled = diag.stalled;
+        self.ui.diag.history_len = diag.history_len;
+        self.ui.diag.safe_mode = diag.safe_mode;
+        let health = snapshot.health;
+        let period = self.settings.sample_period_ms.max(1) as f32 / 1000.0;
+        self.ui.status_left = format!(
+            "{} · {:.0} Hz · 已采样 {} 次",
+            self.ui.theme.health_text(health),
+            1.0 / period,
+            diag.tick_count
+        );
+        self.ui.status_right = format!(
+            "{} · {}",
+            snapshot.mode.display_name(),
+            self.ui.theme.fail_safe_text(snapshot.fail_safe)
+        );
+
+        self.refresh_history();
+        self.sync_tray_icon(false);
+    }
+
+    fn refresh_history(&mut self) {
+        let need = self.ui.history_need();
+        if need == 0 {
+            return;
+        }
+        let page = self.ui.page;
+        let range = self.ui.range;
+        let raw = match self.history.lock() {
+            Ok(buffer) => buffer.recent(need.max(range.required_samples().min(need))),
+            Err(poison) => poison.into_inner().recent(need),
+        };
+        let windowed: Vec<HistorySample> = match page {
+            Page::Overview => take_window(&raw, 300_000, 320),
+            Page::History => take_window(&raw, range.window_ms(), 320),
+            _ => Vec::new(),
+        };
+        self.ui.history = windowed;
+    }
+
+    fn sync_tray_icon(&mut self, force: bool) {
+        let Some(tray) = &mut self.tray else {
+            return;
+        };
+        let snap = self.ui.snapshot;
+        let tip = format!(
+            "CPU {}°C {} RPM\nGPU {}°C {} RPM\n{}{}",
+            fmt_temp(snap.cpu_c),
+            snap.cpu_rpm.map(|v| v.to_string()).unwrap_or_else(|| "--".into()),
+            fmt_temp(snap.gpu_c),
+            snap.gpu_rpm.map(|v| v.to_string()).unwrap_or_else(|| "--".into()),
+            snap.mode.display_name(),
+            if snap.fail_safe != tccg15_core::model::FailSafeState::Idle {
+                " · 失效保护"
+            } else {
+                ""
+            }
+        );
+        if force || tip != self.last_tip {
+            tray.set_tip(&tip);
+            self.last_tip = tip;
+        }
+        let size = unsafe { tccg15_win::ffi::GetSystemMetrics(49) }.max(16) as u32;
+        let dark = self.ui.theme.palette.dark;
+        let key = (
+            size,
+            snap.cpu_c.unwrap_or(-1),
+            snap.mode as u8,
+            dark,
+        );
+        let bucket = |t: Option<i32>| t.map(|v| (v / 5).clamp(-2, 24)).unwrap_or(-2);
+        let _ = key;
+        let cache_key = (
+            size,
+            bucket(snap.cpu_c),
+            snap.mode as u8,
+            dark,
+        );
+        let changed = force
+            || cache_key.0 != self.last_icon_key.0
+            || cache_key.1 != self.last_icon_key.1
+            || cache_key.2 != self.last_icon_key.2
+            || cache_key.3 != self.last_icon_key.3;
+        if changed {
+            if let Some(icon) = self.tray_icons.icon(size, snap.cpu_c, snap.mode, dark) {
+                tray.set_icon(icon);
+                self.last_icon_key = cache_key;
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Input / actions
+    // ------------------------------------------------------------------
+    pub fn on_mouse_move(&mut self, x: f32, y: f32) {
+        let actions = self.ui.on_mouse_move(x, y);
+        self.handle_actions(actions);
+        self.invalidate();
+    }
+
+    pub fn on_mouse_down(&mut self, x: f32, y: f32, right: bool) {
+        let actions = self.ui.on_mouse_down(x, y, right);
+        self.handle_actions(actions);
+        self.invalidate();
+    }
+
+    pub fn on_mouse_up(&mut self, x: f32, y: f32) {
+        let actions = self.ui.on_mouse_up(x, y);
+        self.handle_actions(actions);
+        self.invalidate();
+    }
+
+    pub fn on_mouse_leave(&mut self) {
+        self.ui.on_mouse_leave();
+        self.invalidate();
+    }
+
+    pub fn on_wheel(&mut self, delta: f32) {
+        if self.ui.on_wheel(delta) {
+            self.invalidate();
+        }
+    }
+
+    pub fn on_key(&mut self, vk: i32, ctrl: bool) {
+        if self.recording {
+            if vk == VK_ESCAPE {
+                self.recording = false;
+                self.ui.recording_hotkey = false;
+                self.ui.set_toast("已取消录制");
+                self.invalidate();
+                return;
+            }
+            if matches!(
+                vk,
+                VK_SHIFT | VK_CONTROL | VK_MENU | VK_LWIN | VK_RWIN
+            ) {
+                return;
+            }
+            let modifiers = tccg15_win::input::modifiers_from_state();
+            self.settings.hot_key_vk = vk;
+            self.settings.hot_key_modifiers = modifiers as i32;
+            self.settings.hot_key_enabled = true;
+            match self.hotkey.register(vk as u32, modifiers) {
+                Ok(()) => {
+                    self.ui.diag.hotkey_label = hotkey_label(vk as u32, modifiers);
+                    self.ui.set_toast(format!("热键已设为 {}", self.ui.diag.hotkey_label));
+                    self.save_settings();
+                }
+                Err(error) => {
+                    self.ui.set_toast(error);
+                }
+            }
+            self.recording = false;
+            self.ui.recording_hotkey = false;
+            self.invalidate();
+            return;
+        }
+        let actions = self.ui.on_key(vk, ctrl);
+        self.handle_actions(actions);
+        self.invalidate();
+    }
+
+    pub fn on_hotkey(&mut self) {
+        let current = self.ui.snapshot.mode;
+        let next = if current == ThermalMode::GMode {
+            ThermalMode::Balanced
+        } else {
+            ThermalMode::GMode
+        };
+        if let Some(engine) = &self.engine {
+            engine.set_mode(next);
+        }
+        self.settings.mode = next;
+        self.save_settings();
+        self.ui.set_toast(format!("已切换到 {}", next.display_name()));
+        self.invalidate();
+    }
+
+    pub fn handle_actions(&mut self, actions: Vec<Action>) {
+        for action in actions {
+            match action {
+                Action::Navigate(_) => {
+                    self.refresh_history();
+                    self.invalidate();
+                }
+                Action::SetMode(mode) => {
+                    self.settings.mode = mode;
+                    if let Some(engine) = &self.engine {
+                        engine.set_mode(mode);
+                    }
+                    self.save_settings();
+                    self.ui.set_toast(format!("已切换到 {}", mode.display_name()));
+                }
+                Action::OpenCustomCurve => {
+                    self.ui.show_custom_hint = false;
+                }
+                Action::SetTheme(pref) => {
+                    self.settings.theme = pref;
+                    self.ui.set_system_light(sys::system_prefers_light());
+                    self.set_dark_chrome();
+                }
+                Action::SettingsLive(settings) => {
+                    self.settings = *settings;
+                    self.apply_settings_to_engine();
+                    self.ui.refresh_theme();
+                }
+                Action::SettingsCommit(settings) => {
+                    self.settings = *settings;
+                    self.apply_settings_to_engine();
+                    self.ui.refresh_theme();
+                    self.save_settings();
+                    self.set_dark_chrome();
+                }
+                Action::ToggleAutostart(value) => {
+                    match autostart::set_enabled(&sys::exe_path(), value) {
+                        Ok(()) => {
+                            self.ui.diag.autostart = value;
+                            self.ui.set_toast(if value {
+                                "已创建开机自启任务"
+                            } else {
+                                "已关闭开机自启"
+                            });
+                        }
+                        Err(error) => {
+                            self.ui.set_toast(error);
+                        }
+                    }
+                }
+                Action::RecordHotkey => {
+                    if self.recording {
+                        self.recording = false;
+                        self.ui.recording_hotkey = false;
+                    } else {
+                        self.recording = true;
+                        self.ui.recording_hotkey = true;
+                        self.ui.set_toast("请按下新的热键(Esc 取消)");
+                    }
+                }
+                Action::ClearHotkey => {
+                    self.settings.hot_key_enabled = false;
+                    self.hotkey.unregister();
+                    self.ui.diag.hotkey_label = "已关闭".to_string();
+                    self.save_settings();
+                }
+                Action::SetCurveRole(role) => {
+                    self.ui.curve_role = role;
+                }
+                Action::SetCurveEnabled(value) => {
+                    self.ui.curve_enabled = value;
+                    self.settings.curve_enabled = value;
+                    self.apply_settings_to_engine();
+                    self.save_settings();
+                }
+                Action::SetFailSafeEnabled(value) => {
+                    self.settings.fail_safe_enabled = value;
+                    self.apply_settings_to_engine();
+                    self.save_settings();
+                }
+                Action::SetTripOnSensorFailure(value) => {
+                    self.settings.trip_on_sensor_failure = value;
+                    self.apply_settings_to_engine();
+                    self.save_settings();
+                }
+                Action::SetMotion(value) => {
+                    self.settings.motion_enabled = value;
+                    self.save_settings();
+                }
+                Action::ApplyCurve {
+                    role,
+                    points,
+                    enabled,
+                } => {
+                    match role {
+                        tccg15_core::model::FanRole::Gpu => self.settings.gpu_curve = points,
+                        _ => self.settings.cpu_curve = points,
+                    }
+                    self.settings.curve_enabled = enabled;
+                    self.ui.settings = self.settings.clone();
+                    self.apply_settings_to_engine();
+                    self.save_settings();
+                    self.ui.set_toast("曲线已应用");
+                }
+                Action::LoadPreset { .. } => {}
+                Action::SetRange(range) => {
+                    self.ui.range = range;
+                    self.refresh_history();
+                }
+                Action::ExportCsv => self.export_csv(),
+                Action::ExportSettings => self.export_settings(),
+                Action::ImportSettings => self.import_settings(),
+                Action::OpenDataDir => self.open_data_dir(),
+                Action::RestartAsAdmin => {
+                    if sys::is_admin() {
+                        self.ui.set_toast("当前已是管理员");
+                    } else {
+                        elevate::relaunch(&self.cli);
+                        self.quitting = true;
+                    }
+                }
+                Action::CopyReport => self.copy_report(),
+                Action::Refresh => {
+                    self.sync();
+                    self.ui.set_toast("已刷新");
+                }
+                Action::Minimize => unsafe {
+                    tccg15_win::ffi::ShowWindow(self.hwnd, SW_MINIMIZE);
+                },
+                Action::Maximize => unsafe {
+                    if self.ui.maximized {
+                        tccg15_win::ffi::ShowWindow(self.hwnd, SW_RESTORE);
+                    } else {
+                        tccg15_win::ffi::ShowWindow(self.hwnd, SW_SHOWMAXIMIZED);
+                    }
+                },
+                Action::Close => {
+                    if self.on_close() {
+                        self.quitting = true;
+                    }
+                }
+                Action::Quit => {
+                    self.quitting = true;
+                }
+            }
+        }
+        if self.quitting {
+            unsafe { tccg15_win::ffi::DestroyWindow(self.hwnd) };
+        }
+    }
+
+    fn apply_settings_to_engine(&mut self) {
+        if let Some(engine) = &self.engine {
+            engine.apply_settings(self.settings.clone());
+        }
+    }
+
+    fn save_settings(&mut self) {
+        if let Err(error) = self.store.save(&self.settings) {
+            self.log.info(&format!("保存配置失败:{error}"));
+            self.ui.set_toast(format!("保存配置失败:{error}"));
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Window lifecycle
+    // ------------------------------------------------------------------
+    pub fn show_window(&mut self, page: Option<Page>) {
+        unsafe {
+            tccg15_win::ffi::ShowWindow(self.hwnd, SW_RESTORE);
+            tccg15_win::ffi::SetForegroundWindow(self.hwnd);
+        }
+        self.hide_flyout();
+        if let Some(engine) = &self.engine {
+            engine.set_hidden(false);
+        }
+        if let Some(page) = page {
+            if self.ui.page != page {
+                self.ui.page = page;
+                self.ui.scroll = 0.0;
+            }
+            if page == Page::Curve {
+                // Re-seed the draft from settings when entering the page.
+                let empty = self.ui.curve_points.is_empty();
+                if empty {
+                    self.ui.enter_page(Page::Curve);
+                }
+            }
+        }
+        self.refresh_history();
+        self.invalidate();
+    }
+
+    pub fn hide_to_tray(&mut self) {
+        unsafe { tccg15_win::ffi::ShowWindow(self.hwnd, SW_HIDE) };
+        self.save_geometry();
+        if let Some(engine) = &self.engine {
+            engine.set_hidden(true);
+        }
+        self.log.info("主窗口已隐藏到托盘,采样放宽到 3 s。");
+    }
+
+    pub fn toggle_window(&mut self) {
+        let visible = unsafe { tccg15_win::ffi::IsWindowVisible(self.hwnd) } != 0;
+        if visible {
+            self.hide_to_tray();
+        } else {
+            self.show_window(None);
+        }
+    }
+
+    pub fn on_close(&mut self) -> bool {
+        let minimize = self.settings.minimize_on_close.unwrap_or(true);
+        if minimize {
+            self.hide_to_tray();
+            false
+        } else {
+            true
+        }
+    }
+
+    pub fn save_geometry(&mut self) {
+        if self.ui.maximized {
+            return;
+        }
+        let mut rect = RECT::default();
+        if unsafe { tccg15_win::ffi::GetWindowRect(self.hwnd, &mut rect) } == 0 {
+            return;
+        }
+        self.settings.window_x = Some(rect.left);
+        self.settings.window_y = Some(rect.top);
+        self.settings.window_width = Some(rect.width().max(960));
+        self.settings.window_height = Some(rect.height().max(640));
+        self.geometry_saved = true;
+    }
+
+    pub fn shutdown(&mut self) {
+        self.save_geometry();
+        if let Some(engine) = self.engine.take() {
+            engine.shutdown();
+        }
+        self.hotkey.unregister();
+        if let Some(mut tray) = self.tray.take() {
+            tray.remove();
+        }
+        self.marker.clear();
+        let _ = self.store.save(&self.settings);
+        self.log.info("退出流程完成。");
+    }
+
+    pub fn apply_initial_window_geometry(&mut self) {
+        let dpi = gui::dpi_of(self.hwnd);
+        let scale = dpi as f32 / 96.0;
+        let w = self
+            .settings
+            .window_width
+            .filter(|w| *w >= 960)
+            .unwrap_or(1120);
+        let h = self
+            .settings
+            .window_height
+            .filter(|h| *h >= 640)
+            .unwrap_or(720);
+        let mut rect = match (self.settings.window_x, self.settings.window_y) {
+            (Some(x), Some(y)) => RECT::new(x, y, x + w, y + h),
+            _ => {
+                let work = gui::work_area(self.hwnd);
+                gui::center_in_work(RECT::new(0, 0, w, h), work)
+            }
+        };
+        let work = gui::work_area(self.hwnd);
+        rect = gui::clamp_rect(rect, work);
+        unsafe {
+            tccg15_win::ffi::SetWindowPos(
+                self.hwnd,
+                core::ptr::null_mut(),
+                rect.left,
+                rect.top,
+                (rect.width() as f32 * scale) as i32,
+                (rect.height() as f32 * scale) as i32,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Tray
+    // ------------------------------------------------------------------
+    pub fn on_tray_event(&mut self, event: u32, x: i32, y: i32) {
+        match event {
+            WM_LBUTTONUP => {
+                self.toggle_window();
+            }
+            WM_LBUTTONDBLCLK => {
+                self.show_window(Some(Page::Overview));
+            }
+            WM_MBUTTONUP => {
+                let current = self.ui.snapshot.mode;
+                let next = match current {
+                    ThermalMode::Custom => ThermalMode::Balanced,
+                    ThermalMode::Balanced => ThermalMode::GMode,
+                    _ => ThermalMode::Custom,
+                };
+                self.handle_actions(vec![Action::SetMode(next)]);
+                self.ui.set_toast(format!("已切换到 {}", next.display_name()));
+            }
+            WM_RBUTTONUP => {
+                self.show_flyout(x, y);
+            }
+            _ => {}
+        }
+    }
+
+    pub fn ensure_flyout(&mut self) -> Option<HWND> {
+        if !self.flyout_hwnd.is_null() {
+            return Some(self.flyout_hwnd);
+        }
+        let hwnd = gui::create_window(
+            FLYOUT_CLASS,
+            "TCC-G15",
+            WS_POPUP,
+            WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+            0,
+            0,
+            1,
+            1,
+            self as *mut Host as *mut core::ffi::c_void,
+        )?;
+        unsafe {
+            tccg15_win::ffi::SetWindowLongPtrW(hwnd, GWLP_USERDATA, self as *mut Host as isize);
+        }
+        self.flyout_hwnd = hwnd;
+        Some(hwnd)
+    }
+
+    pub fn show_flyout(&mut self, cursor_x: i32, cursor_y: i32) {
+        let Some(hwnd) = self.ensure_flyout() else {
+            return;
+        };
+        let dpi = gui::dpi_of(hwnd);
+        let scale = dpi as f32 / 96.0;
+        let w = (FLYOUT_W * scale) as i32;
+        let h = (FLYOUT_H * scale) as i32;
+        let mut x = cursor_x - w + 12;
+        let mut y = cursor_y - h - 12;
+        let work = gui::work_area(hwnd);
+        if x < work.left {
+            x = work.left;
+        }
+        if x + w > work.right {
+            x = work.right - w;
+        }
+        if y < work.top {
+            y = cursor_y + 12;
+        }
+        if y + h > work.bottom {
+            y = work.bottom - h;
+        }
+        unsafe {
+            tccg15_win::ffi::SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                x,
+                y,
+                w,
+                h,
+                SWP_SHOWWINDOW | SWP_NOACTIVATE,
+            );
+            tccg15_win::ffi::SetForegroundWindow(hwnd);
+        }
+        self.flyout.open = true;
+        self.set_dark_chrome();
+        unsafe { tccg15_win::ffi::InvalidateRect(hwnd, core::ptr::null(), 0) };
+        self.log.info("托盘菜单已打开。");
+    }
+
+    pub fn hide_flyout(&mut self) {
+        if !self.flyout_hwnd.is_null() {
+            unsafe { tccg15_win::ffi::ShowWindow(self.flyout_hwnd, SW_HIDE) };
+        }
+        self.flyout.open = false;
+    }
+
+    pub fn flyout_paint(&mut self) {
+        if self.flyout_hwnd.is_null() {
+            return;
+        }
+        if self.flyout_renderer.is_none() {
+            let mut rc = RECT::default();
+            unsafe { tccg15_win::ffi::GetClientRect(self.flyout_hwnd, &mut rc) };
+            let dpi = gui::dpi_of(self.flyout_hwnd);
+            self.flyout_renderer = Renderer::new(
+                self.flyout_hwnd,
+                rc.width().max(1) as u32,
+                rc.height().max(1) as u32,
+                dpi,
+            )
+            .ok();
+        }
+        let Some(renderer) = self.flyout_renderer.as_mut() else {
+            return;
+        };
+        renderer.begin_frame();
+        self.flyout.paint(renderer, &self.ui);
+        let ok = renderer.end_frame();
+        if !ok {
+            self.flyout_renderer = None;
+        }
+    }
+
+    pub fn flyout_click(&mut self, px: i32, py: i32) {
+        let dpi = gui::dpi_of(self.flyout_hwnd);
+        let x = px as f32 * 96.0 / dpi as f32;
+        let y = py as f32 * 96.0 / dpi as f32;
+        let Some(action) = self.flyout.click(x, y) else {
+            return;
+        };
+        match action {
+            crate::flyout::FlyoutAction::Navigate(page) => {
+                self.hide_flyout();
+                self.show_window(Some(page));
+            }
+            crate::flyout::FlyoutAction::SetMode(mode) => {
+                self.handle_actions(vec![Action::SetMode(mode)]);
+                self.hide_flyout();
+            }
+            crate::flyout::FlyoutAction::ToggleAutostart(value) => {
+                self.handle_actions(vec![Action::ToggleAutostart(value)]);
+                self.invalidate();
+                unsafe { tccg15_win::ffi::InvalidateRect(self.flyout_hwnd, core::ptr::null(), 0) };
+            }
+            crate::flyout::FlyoutAction::Quit => {
+                self.quitting = true;
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Dialogs / reports
+    // ------------------------------------------------------------------
+    fn export_csv(&mut self) {
+        let Some(path) = sys::save_file_dialog(
+            self.hwnd,
+            "导出温度历史",
+            &[("CSV 文件", "*.csv"), ("所有文件", "*.*")],
+            "csv",
+            "tccg15-history.csv",
+        ) else {
+            return;
+        };
+        let samples = match self.history.lock() {
+            Ok(buffer) => buffer.recent(7300),
+            Err(poison) => poison.into_inner().recent(7300),
+        };
+        let mut text = String::from("seconds,cpu_c,gpu_c,cpu_rpm,gpu_rpm,mode\n");
+        let first = samples.first().map(|s| s.at_ms).unwrap_or(0);
+        for s in &samples {
+            text.push_str(&format!(
+                "{},{},{},{},{},{}\n",
+                (s.at_ms.saturating_sub(first)) / 1000,
+                s.cpu_c.map(|v| v.to_string()).unwrap_or_default(),
+                s.gpu_c.map(|v| v.to_string()).unwrap_or_default(),
+                s.cpu_rpm.map(|v| v.to_string()).unwrap_or_default(),
+                s.gpu_rpm.map(|v| v.to_string()).unwrap_or_default(),
+                s.mode.name()
+            ));
+        }
+        match std::fs::write(&path, text) {
+            Ok(()) => self.ui.set_toast(format!("已导出 {}", path.display())),
+            Err(error) => self.ui.set_toast(format!("导出失败:{error}")),
+        }
+    }
+
+    fn export_settings(&mut self) {
+        let Some(path) = sys::save_file_dialog(
+            self.hwnd,
+            "导出配置",
+            &[("JSON 配置", "*.json"), ("所有文件", "*.*")],
+            "json",
+            "tccg15-settings.json",
+        ) else {
+            return;
+        };
+        match self.store.save_to(&path, &self.settings) {
+            Ok(()) => self.ui.set_toast(format!("已导出 {}", path.display())),
+            Err(error) => self.ui.set_toast(format!("导出失败:{error}")),
+        }
+    }
+
+    fn import_settings(&mut self) {
+        let Some(path) = sys::open_file_dialog(
+            self.hwnd,
+            "导入配置",
+            &[("JSON 配置", "*.json"), ("所有文件", "*.*")],
+            "json",
+            false,
+        ) else {
+            return;
+        };
+        match SettingsStore::load_from(&path) {
+            Ok(settings) => {
+                self.settings = settings.clone();
+                self.ui.settings = settings;
+                self.ui.refresh_theme();
+                self.apply_settings_to_engine();
+                self.save_settings();
+                self.ui.set_toast("配置已导入");
+                self.invalidate();
+            }
+            Err(error) => self.ui.set_toast(format!("导入失败:{error}")),
+        }
+    }
+
+    fn open_data_dir(&mut self) {
+        let dir = self.paths.dir.to_string_lossy().to_string();
+        let op = tccg15_win::com::wide("open");
+        let path = tccg15_win::com::wide(&dir);
+        unsafe {
+            tccg15_win::ffi::ShellExecuteW(
+                self.hwnd,
+                op.as_ptr(),
+                path.as_ptr(),
+                core::ptr::null(),
+                core::ptr::null(),
+                SW_SHOWNORMAL,
+            );
+        }
+    }
+
+    fn copy_report(&mut self) {
+        let snap = self.ui.snapshot;
+        let diag = &self.ui.diag;
+        let mut text = format!(
+            "# TCC-G15 Modern 运行报告\n\n- 时间:{}\n- 版本:{}\n- 设备:{}\n- BIOS:{}\n- 管理员:{}\n- 后端:{}\n- 通道:{}\n- GPU 温度源:{}\n- USTT:{}\n- 读取 / 写入 / 失败:{} / {} / {}\n- 采样:{} 次\n- 模式:{}\n- 失效保护:{}\n\n| fanId | 角色 | 依据 | 传感器 |\n|---|---|---|---|\n",
+            time_label(),
+            env!("CARGO_PKG_VERSION"),
+            diag.device_name,
+            diag.bios,
+            diag.admin,
+            diag.backend,
+            self.ui.theme.health_text(snap.health),
+            diag.gpu_source.clone().unwrap_or_else(|| "AWCC".into()),
+            match diag.ustt {
+                Some(true) => "可用(160)",
+                Some(false) => "不可用(退回 151)",
+                None => "未探测",
+            },
+            diag.stats.reads,
+            diag.stats.writes,
+            diag.stats.failures,
+            diag.tick_count,
+            snap.mode.display_name(),
+            self.ui.theme.fail_safe_text(snap.fail_safe),
+        );
+        for fan in &diag.fans {
+            text.push_str(&format!(
+                "| {}(0x{:X}) | {} | {} | [{}] |\n",
+                fan.fan_id,
+                fan.fan_id,
+                fan.role.name(),
+                fan.role_source.name(),
+                fan.sensor_ids
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        crate::diagnostics::copy_text(&text);
+        self.ui.set_toast("报告已复制到剪贴板");
+    }
+
+    // ------------------------------------------------------------------
+    // Window messages
+    // ------------------------------------------------------------------
+    pub fn handle_message(&mut self, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        match msg {
+            WM_PAINT => {
+                let mut ps: PAINTSTRUCT = unsafe { core::mem::zeroed() };
+                unsafe { tccg15_win::ffi::BeginPaint(self.hwnd, &mut ps) };
+                self.paint();
+                unsafe { tccg15_win::ffi::EndPaint(self.hwnd, &ps) };
+                0
+            }
+            WM_ERASEBKGND => 1,
+            WM_SIZE => {
+                let size_kind = w as u32;
+                self.ui.maximized = unsafe { tccg15_win::ffi::IsZoomed(self.hwnd) } != 0;
+                if size_kind == SIZE_MINIMIZED {
+                    if let Some(engine) = &self.engine {
+                        engine.set_hidden(true);
+                    }
+                } else {
+                    if let Some(engine) = &self.engine {
+                        engine.set_hidden(false);
+                    }
+                    self.resize();
+                    self.set_dark_chrome();
+                }
+                0
+            }
+            WM_MOVE => {
+                self.save_geometry();
+                0
+            }
+            WM_DPICHANGED => {
+                let suggested = l as *const RECT;
+                if !suggested.is_null() {
+                    let rc = unsafe { *suggested };
+                    unsafe {
+                        tccg15_win::ffi::SetWindowPos(
+                            self.hwnd,
+                            core::ptr::null_mut(),
+                            rc.left,
+                            rc.top,
+                            rc.width(),
+                            rc.height(),
+                            SWP_NOZORDER | SWP_NOACTIVATE,
+                        );
+                    }
+                }
+                self.resize();
+                0
+            }
+            WM_MOUSEMOVE => {
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: core::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: self.hwnd,
+                    dwHoverTime: 0,
+                };
+                unsafe { tccg15_win::ffi::TrackMouseEvent(&mut tme) };
+                let (x, y) = self.dip_from_lparam(l);
+                self.on_mouse_move(x, y);
+                0
+            }
+            WM_MOUSELEAVE => {
+                self.on_mouse_leave();
+                0
+            }
+            WM_LBUTTONDOWN => {
+                self.ui.maximized = unsafe { tccg15_win::ffi::IsZoomed(self.hwnd) } != 0;
+                let (x, y) = self.dip_from_lparam(l);
+                unsafe { tccg15_win::ffi::SetCapture(self.hwnd) };
+                self.on_mouse_down(x, y, false);
+                0
+            }
+            WM_LBUTTONUP => {
+                let (x, y) = self.dip_from_lparam(l);
+                self.on_mouse_up(x, y);
+                unsafe { tccg15_win::ffi::ReleaseCapture() };
+                0
+            }
+            WM_RBUTTONDOWN => {
+                let (x, y) = self.dip_from_lparam(l);
+                self.on_mouse_down(x, y, true);
+                0
+            }
+            WM_MOUSEWHEEL => {
+                let delta = (((w >> 16) & 0xFFFF) as i16) as f32 / 120.0;
+                self.on_wheel(delta);
+                0
+            }
+            WM_KEYDOWN => {
+                let vk = w as i32;
+                let ctrl = unsafe { tccg15_win::ffi::GetKeyState(VK_CONTROL) as u16 & 0x8000 } != 0;
+                self.on_key(vk, ctrl);
+                0
+            }
+            WM_HOTKEY => {
+                self.on_hotkey();
+                0
+            }
+            WM_SNAPSHOT => {
+                self.on_snapshot();
+                0
+            }
+            WM_TRAY_CALLBACK => {
+                let event = (l & 0xFFFF) as u32;
+                let x = (w & 0xFFFF) as u16 as i16 as i32;
+                let y = ((w >> 16) & 0xFFFF) as u16 as i16 as i32;
+                self.on_tray_event(event, x, y);
+                0
+            }
+            WM_SMOKE_QUIT => {
+                let ticks = self
+                    .engine
+                    .as_ref()
+                    .map(|e| e.diag().tick_count)
+                    .unwrap_or(0);
+                self.log.info(&format!(
+                    "冒烟测试结束:tick={ticks} 渲染器={} 页面={:?} ws={}MB cpu={}ms 运行={}ms",
+                    self.renderer.is_some(),
+                    self.ui.page,
+                    sys::process_memory_bytes() / (1024 * 1024),
+                    sys::process_cpu_time_100ns() / 10_000,
+                    self.boot_at.elapsed().as_millis()
+                ));
+                unsafe { tccg15_win::ffi::DestroyWindow(self.hwnd) };
+                0
+            }
+            WM_ACTIVATE => {
+                let inactive = (w & 0xFFFF) == 0;
+                if inactive {
+                    // Opening the flyout also deactivates the main window; keep
+                    // it open when the flyout itself is the foreground window.
+                    let foreground = unsafe { tccg15_win::ffi::GetForegroundWindow() };
+                    if foreground != self.flyout_hwnd {
+                        self.hide_flyout();
+                    }
+                }
+                0
+            }
+            WM_NCACTIVATE => 1,
+            WM_NCCALCSIZE => {
+                if w == 0 {
+                    return unsafe { tccg15_win::ffi::DefWindowProcW(self.hwnd, msg, w, l) };
+                }
+                if unsafe { tccg15_win::ffi::IsZoomed(self.hwnd) } != 0 {
+                    let monitor = unsafe {
+                        tccg15_win::ffi::MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST)
+                    };
+                    let mut info = MONITORINFO {
+                        cbSize: core::mem::size_of::<MONITORINFO>() as u32,
+                        ..Default::default()
+                    };
+                    unsafe { tccg15_win::ffi::GetMonitorInfoW(monitor, &mut info) };
+                    let params = l as *mut NCCALCSIZE_PARAMS;
+                    if !params.is_null() {
+                        unsafe { (*params).rgrc[0] = info.rcWork };
+                    }
+                }
+                0
+            }
+            WM_NCHITTEST => {
+                let sx = (l & 0xFFFF) as u16 as i16 as i32;
+                let sy = ((l >> 16) & 0xFFFF) as u16 as i16 as i32;
+                let mut point = POINT { x: sx, y: sy };
+                unsafe { tccg15_win::ffi::ScreenToClient(self.hwnd, &mut point) };
+                let mut rc = RECT::default();
+                unsafe { tccg15_win::ffi::GetClientRect(self.hwnd, &mut rc) };
+                let border = 6;
+                let at_left = point.x < border;
+                let at_right = point.x >= rc.right - border;
+                let at_top = point.y < border;
+                let at_bottom = point.y >= rc.bottom - border;
+                let hit = match (at_left, at_right, at_top, at_bottom) {
+                    (true, _, true, _) => HTTOPLEFT,
+                    (_, true, true, _) => HTTOPRIGHT,
+                    (true, _, _, true) => HTBOTTOMLEFT,
+                    (_, true, _, true) => HTBOTTOMRIGHT,
+                    (true, false, false, false) => HTLEFT,
+                    (false, true, false, false) => HTRIGHT,
+                    (false, false, true, false) => HTTOP,
+                    (false, false, false, true) => HTBOTTOM,
+                    _ => HTCLIENT,
+                };
+                if hit != HTCLIENT {
+                    return hit;
+                }
+                let buttons_left = rc.right - (3.0 * 44.0) as i32;
+                if point.y < 44 && point.x < buttons_left {
+                    return HTCAPTION;
+                }
+                HTCLIENT
+            }
+            WM_GETMINMAXINFO => {
+                let info = l as *mut MINMAXINFO;
+                if !info.is_null() {
+                    let dpi = gui::dpi_of(self.hwnd) as f32 / 96.0;
+                    unsafe {
+                        (*info).ptMinTrackSize = POINT {
+                            x: (960.0 * dpi) as i32,
+                            y: (640.0 * dpi) as i32,
+                        };
+                    }
+                }
+                0
+            }
+            WM_CLOSE => {
+                self.log.info("收到 WM_CLOSE。");
+                if self.on_close() {
+                    unsafe { tccg15_win::ffi::DestroyWindow(self.hwnd) };
+                }
+                0
+            }
+            WM_SETTINGCHANGE => {
+                self.ui.set_system_light(sys::system_prefers_light());
+                self.set_dark_chrome();
+                self.invalidate();
+                0
+            }
+            WM_DESTROY => {
+                self.log.info("收到 WM_DESTROY,开始退出。");
+                self.shutdown();
+                unsafe { tccg15_win::ffi::PostQuitMessage(0) };
+                0
+            }
+            _ => unsafe { tccg15_win::ffi::DefWindowProcW(self.hwnd, msg, w, l) },
+        }
+    }
+
+    fn dip_from_lparam(&self, l: LPARAM) -> (f32, f32) {
+        let x = (l & 0xFFFF) as u16 as i16 as i32;
+        let y = ((l >> 16) & 0xFFFF) as u16 as i16 as i32;
+        let dpi = self.last_dpi.max(96) as f32;
+        (x as f32 * 96.0 / dpi, y as f32 * 96.0 / dpi)
+    }
+
+    pub fn flyout_message(&mut self, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        match msg {
+            WM_PAINT => {
+                let mut ps: PAINTSTRUCT = unsafe { core::mem::zeroed() };
+                unsafe { tccg15_win::ffi::BeginPaint(self.flyout_hwnd, &mut ps) };
+                self.flyout_paint();
+                unsafe { tccg15_win::ffi::EndPaint(self.flyout_hwnd, &ps) };
+                0
+            }
+            WM_ERASEBKGND => 1,
+            WM_LBUTTONDOWN => {
+                let x = (l & 0xFFFF) as u16 as i16 as i32;
+                let y = ((l >> 16) & 0xFFFF) as u16 as i16 as i32;
+                self.flyout_click(x, y);
+                0
+            }
+            WM_KEYDOWN => {
+                if w as i32 == VK_ESCAPE {
+                    self.hide_flyout();
+                }
+                0
+            }
+            WM_ACTIVATE => {
+                if (w & 0xFFFF) == 0 {
+                    self.hide_flyout();
+                }
+                0
+            }
+            WM_NCHITTEST => HTCLIENT,
+            WM_CLOSE => {
+                self.hide_flyout();
+                0
+            }
+            WM_DESTROY => 0,
+            _ => unsafe { tccg15_win::ffi::DefWindowProcW(self.flyout_hwnd, msg, w, l) },
+        }
+    }
+}
+
+fn fmt_temp(t: Option<i32>) -> String {
+    t.map(|v| v.to_string()).unwrap_or_else(|| "--".into())
+}
+
+#[allow(dead_code)]
+fn settings_theme_dark(pref: ThemePreference) -> bool {
+    pref == ThemePreference::Dark
+}
+
+#[allow(dead_code)]
+fn _unused(_: ChannelHealth) {}

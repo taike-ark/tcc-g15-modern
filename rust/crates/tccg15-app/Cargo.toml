@@ -1,0 +1,12 @@
+[package]
+name = "tccg15-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Host services for TCC-G15 Modern: sampling, settings, logging, autostart, hotkeys"
+
+[dependencies]
+tccg15-core = { workspace = true }
+tccg15-hw = { workspace = true }
+tccg15-win = { workspace = true }

@@ -1,0 +1,18 @@
+[package]
+name = "tccg15-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "TCC-G15 Modern Rust executable"
+
+[[bin]]
+name = "tccg15"
+path = "src/main.rs"
+
+[dependencies]
+tccg15-app = { workspace = true }
+tccg15-core = { workspace = true }
+tccg15-hw = { workspace = true }
+tccg15-ui = { workspace = true }
+tccg15-win = { workspace = true }

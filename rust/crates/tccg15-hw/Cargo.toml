@@ -1,0 +1,11 @@
+[package]
+name = "tccg15-hw"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Hardware access for TCC-G15 Modern: native WMI COM, NVML, simulator"
+
+[dependencies]
+tccg15-core = { workspace = true }
+tccg15-win = { workspace = true }

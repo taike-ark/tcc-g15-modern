@@ -1,0 +1,32 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/tccg15-win",
+    "crates/tccg15-core",
+    "crates/tccg15-hw",
+    "crates/tccg15-app",
+    "crates/tccg15-ui",
+    "crates/tccg15-host",
+]
+
+[workspace.package]
+version = "3.0.0"
+edition = "2021"
+rust-version = "1.75"
+license = "GPL-3.0"
+repository = "https://github.com/taike-ark/tcc-g15-modern"
+
+[workspace.dependencies]
+tccg15-win = { path = "crates/tccg15-win" }
+tccg15-core = { path = "crates/tccg15-core" }
+tccg15-hw = { path = "crates/tccg15-hw" }
+tccg15-app = { path = "crates/tccg15-app" }
+tccg15-ui = { path = "crates/tccg15-ui" }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+# A GUI app: no console window. stdout/stderr are redirected to the log.

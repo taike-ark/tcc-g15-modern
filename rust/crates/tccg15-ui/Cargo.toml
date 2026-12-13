@@ -1,0 +1,11 @@
+[package]
+name = "tccg15-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Direct2D UI for TCC-G15 Modern"
+
+[dependencies]
+tccg15-core = { workspace = true }
+tccg15-win = { workspace = true }

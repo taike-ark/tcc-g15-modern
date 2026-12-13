@@ -2,6 +2,10 @@
 
 <p align="left"><img src="docs/icon.png" width="88" alt="TCC-G15 Modern"></p>
 
+> **Rust v3 并行分支**：仓库新增 [`rust/`](rust/README.md) —— 零第三方 crate、
+> 无 .NET 运行时、Direct2D 全新视觉的全量 Rust 重写。本 README 描述的是 `main`
+> 分支的 C# / WPF 版本；两版可同时运行，数据目录与互斥体相互独立。
+
 Dell G15 的现代热控工具：**.NET 8 + WPF 原生重写，零第三方 NuGet**。
 托盘常驻、1 Hz 采样，通过 ACPI-WMI 控制 CPU/GPU 风扇与热模式，并提供风扇曲线、失效保护、历史趋势、诊断与自绘托盘菜单。
 
