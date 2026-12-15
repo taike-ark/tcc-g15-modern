@@ -1,4 +1,4 @@
-# TCC-G15 Modern · Rust v3.0.0
+# TCC-G15 Modern · Rust v3.0.1
 
 零第三方 crate、单 exe、原生 Direct2D 的 Dell G15 风扇/温度控制工具。
 与 C# 版并存：使用独立互斥体（`Local\TccG15Modern.Rust.Instance`）和独立数据目录
@@ -13,6 +13,19 @@
 
 首次启动会尝试从 C# 版的 `%APPDATA%\TccG15Modern\settings.json` 迁移配置（模式、曲线等），
 仅在 Rust 配置不存在时执行。
+
+## 安装版（推荐）
+
+运行 `TCC-G15-Modern-Rust-Setup-3.0.1.exe`。这是**按用户安装**（`%LOCALAPPDATA%\Programs\TCC-G15 Modern Rust`），
+不会覆盖或卸载 C# 主项目，也不需要管理员权限。安装器：
+
+- 使用主项目的 `app.ico`（安装器、开始菜单/桌面快捷方式、exe 图标一致）；
+- **不创建任何开机自启项**，不写 Run 注册表，不放启动文件夹；
+- 只等待/关闭 Rust 版自己（互斥体 `Local\TccG15Modern.Rust.Instance`），不触碰 C# 版；
+- 卸载时只删除 Rust 自己的任务 `TCC-G15-Modern-Rust` 与可选数据目录 `%APPDATA%\TccG15Rust`。
+
+主项目的 C# 版自启任务 `TCC-G15-Modern` 保持原样。Rust 版设置页里的“开机自启”开关
+只管理自己的 `TCC-G15-Modern-Rust`，默认关闭；在本机不要打开它即可保持主项目自启不变。
 
 ## 命令行
 
@@ -40,7 +53,7 @@
 
 - 配置/日志/诊断：`%APPDATA%\TccG15Rust`
   （不可写时回退到 `%TEMP%\TccG15Rust`）
-- 卸载：删除 `tccg15.exe`；如启用过自启，删除计划任务 `TCC-G15-Modern-Rust`；
+- 卸载：运行安装版的卸载器，或删除 `tccg15.exe`；如启用过 Rust 自启，删除计划任务 `TCC-G15-Modern-Rust`；
   可选删除 `%APPDATA%\TccG15Rust`。
 - 退出时会把硬件恢复到 **Balanced**；若进程被强杀，重启后按配置模式重新写入。
 

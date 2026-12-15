@@ -18,7 +18,7 @@
 | 模拟后端 | `SimulatedAwccChannel` | `sim.rs`（含正弦波） | ✅ |
 | 只读自检报告 | `HardwareProbe` | `probe.rs`（Markdown 对齐） | ✅ |
 | 采样线程 / 看门狗 | `SamplingLoop`/`Watchdog` | `engine.rs` + 心跳线程 | ✅（只标记不重启） |
-| 单实例 / 自启 / 热键 | Mutex / schtasks / RegisterHotKey | 同 | ✅（互斥体独立） |
+| 单实例 / 自启 / 热键 | Mutex / schtasks / RegisterHotKey | 同 | ✅（互斥体与任务独立：`TCC-G15Modern.Rust.Instance` / `TCC-G15-Modern-Rust`） |
 | 托盘图标 / 气泡 / 菜单 | WinForms + WPF 自绘 | `tray_icon.rs` + 自绘弹层 | ✅ |
 | 五页界面 / 深浅主题 / 窗口几何 | WPF + XAML | Direct2D 自绘 | ✅（视觉重做） |
 | 玻璃拟态 | `GlassBackdrop`/`GlassSurface` | 移除 | ⛔ 有意移除（性能优先） |

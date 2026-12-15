@@ -4,7 +4,9 @@ use std::path::Path;
 
 use tccg15_win::sys;
 
-pub const TASK_NAME: &str = "TCC-G15-Modern";
+/// The Rust edition must own a separate task so it can never overwrite or
+/// delete the C# edition's `TCC-G15-Modern` autostart entry.
+pub const TASK_NAME: &str = "TCC-G15-Modern-Rust";
 const LEGACY_TASK: &str = "TCC_G15";
 
 pub fn is_enabled() -> bool {
@@ -103,4 +105,13 @@ fn xml_escape(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn rust_task_name_never_collides_with_the_csharp_edition() {
+        assert_eq!(super::TASK_NAME, "TCC-G15-Modern-Rust");
+        assert_ne!(super::TASK_NAME, "TCC-G15-Modern");
+    }
 }

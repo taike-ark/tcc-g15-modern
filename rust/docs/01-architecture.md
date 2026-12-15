@@ -112,12 +112,14 @@ Windows SDK 10.0.26100 的 `wbemcli.h` 编写，并在编译期断言结构大�
 - DPI：进程启动时 `SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)`；
   窗口几何按逻辑像素保存，应用到物理像素并钳制在工作区。
 - Win11 圆角：`DwmSetWindowAttribute(33, ROUND)`；深色标题栏：属性 20。
-- 托盘：`Shell_NotifyIconW`（v4 回调消息）；图标用软件超采样绘制，按
-  `(尺寸, 5℃ 档位, 模式, 主题)` 缓存 HICON。
+- 托盘：`Shell_NotifyIconW`（v4 回调消息）；图标使用主项目的 `app.ico`，
+  由 `build.rs` 调用 `rc.exe` 嵌入为资源 101，窗口类与托盘共享该 HICON。
 - 自绘托盘弹层：独立 `WS_POPUP` 窗口，`TopMost + ToolWindow`，失焦/Esc 关闭。
 - 热键：`RegisterHotKey` + `MOD_NOREPEAT`；设置页录制。
 - 单实例：`Local\TccG15Modern.Rust.Instance`（与 C# 版并存）。
-- 自启：写 UTF-16 任务 XML，`schtasks /Create /XML`，`RunLevel=HighestAvailable`。
+- 自启：写 UTF-16 任务 XML，`schtasks /Create /XML`，`RunLevel=HighestAvailable`；
+  任务名为 **`TCC-G15-Modern-Rust`**。C# 主项目的任务 `TCC-G15-Modern` 由 Rust 版
+  只读判断、绝不创建/覆盖/删除；安装器本身不创建任何自启项。
 
 ## 8. 配置与恢复
 

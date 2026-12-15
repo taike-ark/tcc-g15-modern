@@ -41,18 +41,33 @@ pub fn register_class(name: &str, wndproc: WNDPROC) -> Result<ATOM, u32> {
         cbClsExtra: 0,
         cbWndExtra: 0,
         hInstance: unsafe { ffi::GetModuleHandleW(core::ptr::null()) },
-        hIcon: core::ptr::null_mut(),
+        hIcon: load_app_icon(),
         hCursor: unsafe { ffi::LoadCursorW(core::ptr::null_mut(), IDC_ARROW) },
         hbrBackground: core::ptr::null_mut(),
         lpszMenuName: core::ptr::null(),
         lpszClassName: class.as_ptr(),
-        hIconSm: core::ptr::null_mut(),
+        hIconSm: load_app_icon(),
     };
     let atom = unsafe { ffi::RegisterClassExW(&wc) };
     if atom == 0 {
         Err(unsafe { ffi::GetLastError() })
     } else {
         Ok(atom)
+    }
+}
+
+/// Load the application icon embedded as resource 101 (the main project's
+/// `app.ico`). Falls back to the stock application icon when the resource is
+/// missing (for example a non-icon development build).
+pub fn load_app_icon() -> HICON {
+    unsafe {
+        let module = ffi::GetModuleHandleW(core::ptr::null());
+        let icon = ffi::LoadIconW(module, 101usize as *const u16);
+        if icon.is_null() {
+            ffi::LoadIconW(core::ptr::null_mut(), 32512usize as *const u16)
+        } else {
+            icon
+        }
     }
 }
 
