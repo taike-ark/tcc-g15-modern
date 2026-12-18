@@ -2,7 +2,7 @@ name: windows-build
 
 on:
   push:
-    branches: [main, rust-v3]
+    branches: [main]
   pull_request:
 
 jobs:
