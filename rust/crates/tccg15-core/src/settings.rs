@@ -604,36 +604,48 @@ impl AppSettings {
     }
 
     pub fn parse_json(text: &str) -> Result<AppSettings, String> {
+        Ok(Self::parse_json_with_issues(text)?.0)
+    }
+
+    /// Like `parse_json`, but also returns the issues found while reading
+    /// (currently out-of-range integers that had to fall back to defaults).
+    pub fn parse_json_with_issues(
+        text: &str,
+    ) -> Result<(AppSettings, Vec<SettingsIssue>), String> {
         let root = json::parse(text).map_err(|e| format!("JSON 解析失败:{e}"))?;
         if !matches!(root, Json::Obj(_)) {
             return Err("配置根节点必须是对象。".to_string());
         }
         let d = AppSettings::default();
         let mut s = d.clone();
+        let mut issues = Vec::new();
 
-        s.schema_version = int(&root, "schemaVersion").unwrap_or(d.schema_version);
+        s.schema_version = int(&root, "schemaVersion", &mut issues).unwrap_or(d.schema_version);
         s.mode = mode_of(root.get("mode")).unwrap_or(d.mode);
-        s.cpu_fan_speed = int(&root, "cpuFanSpeed").unwrap_or(d.cpu_fan_speed);
-        s.gpu_fan_speed = int(&root, "gpuFanSpeed").unwrap_or(d.gpu_fan_speed);
+        s.cpu_fan_speed = int(&root, "cpuFanSpeed", &mut issues).unwrap_or(d.cpu_fan_speed);
+        s.gpu_fan_speed = int(&root, "gpuFanSpeed", &mut issues).unwrap_or(d.gpu_fan_speed);
         s.fail_safe_enabled = boolean(&root, "failSafeEnabled").unwrap_or(d.fail_safe_enabled);
-        s.cpu_threshold_c = int(&root, "cpuThresholdC").unwrap_or(d.cpu_threshold_c);
-        s.gpu_threshold_c = int(&root, "gpuThresholdC").unwrap_or(d.gpu_threshold_c);
+        s.cpu_threshold_c = int(&root, "cpuThresholdC", &mut issues).unwrap_or(d.cpu_threshold_c);
+        s.gpu_threshold_c = int(&root, "gpuThresholdC", &mut issues).unwrap_or(d.gpu_threshold_c);
         s.trigger_delay_seconds =
-            int(&root, "triggerDelaySeconds").unwrap_or(d.trigger_delay_seconds);
-        s.reset_delay_seconds = int(&root, "resetDelaySeconds").unwrap_or(d.reset_delay_seconds);
+            int(&root, "triggerDelaySeconds", &mut issues).unwrap_or(d.trigger_delay_seconds);
+        s.reset_delay_seconds =
+            int(&root, "resetDelaySeconds", &mut issues).unwrap_or(d.reset_delay_seconds);
         s.trip_on_sensor_failure =
             boolean(&root, "tripOnSensorFailure").unwrap_or(d.trip_on_sensor_failure);
         s.notify_on_fail_safe = boolean(&root, "notifyOnFailSafe").unwrap_or(d.notify_on_fail_safe);
         s.minimize_on_close = opt_bool(&root, "minimizeOnClose");
-        s.window_x = opt_int(&root, "windowX");
-        s.window_y = opt_int(&root, "windowY");
-        s.window_width = opt_int(&root, "windowWidth");
-        s.window_height = opt_int(&root, "windowHeight");
+        s.window_x = opt_int(&root, "windowX", &mut issues);
+        s.window_y = opt_int(&root, "windowY", &mut issues);
+        s.window_width = opt_int(&root, "windowWidth", &mut issues);
+        s.window_height = opt_int(&root, "windowHeight", &mut issues);
         s.theme = theme_of(root.get("theme")).unwrap_or(d.theme);
-        s.sample_period_ms = int(&root, "samplePeriodMs").unwrap_or(d.sample_period_ms);
+        s.sample_period_ms =
+            int(&root, "samplePeriodMs", &mut issues).unwrap_or(d.sample_period_ms);
         s.history_enabled = boolean(&root, "historyEnabled").unwrap_or(d.history_enabled);
-        s.hot_key_vk = int(&root, "hotKeyVk").unwrap_or(d.hot_key_vk);
-        s.hot_key_modifiers = int(&root, "hotKeyModifiers").unwrap_or(d.hot_key_modifiers);
+        s.hot_key_vk = int(&root, "hotKeyVk", &mut issues).unwrap_or(d.hot_key_vk);
+        s.hot_key_modifiers =
+            int(&root, "hotKeyModifiers", &mut issues).unwrap_or(d.hot_key_modifiers);
         s.hot_key_enabled = boolean(&root, "hotKeyEnabled").unwrap_or(d.hot_key_enabled);
         s.glass_enabled = boolean(&root, "glassEnabled").unwrap_or(d.glass_enabled);
         s.motion_enabled = boolean(&root, "motionEnabled").unwrap_or(d.motion_enabled);
@@ -651,7 +663,7 @@ impl AppSettings {
             .map(|v| v.to_string());
         s.legacy_task_noticed =
             boolean(&root, "legacyTaskNoticed").unwrap_or(d.legacy_task_noticed);
-        Ok(s)
+        Ok((s, issues))
     }
 }
 
@@ -668,14 +680,36 @@ fn write_points(w: &mut JsonWriter, points: &[CurvePointSetting]) {
     w.end_array();
 }
 
-fn int(root: &Json, key: &str) -> Option<i32> {
-    root.get(key).and_then(|v| v.as_i64()).map(|v| v as i32)
+fn int(root: &Json, key: &str, issues: &mut Vec<SettingsIssue>) -> Option<i32> {
+    let value = root.get(key)?.as_i64()?;
+    match i32::try_from(value) {
+        Ok(v) => Some(v),
+        Err(_) => {
+            issues.push(SettingsIssue::new(
+                key,
+                format!("整数 {value} 超出 32 位范围,回退默认值。"),
+            ));
+            None
+        }
+    }
 }
 
-fn opt_int(root: &Json, key: &str) -> Option<i32> {
+fn opt_int(root: &Json, key: &str, issues: &mut Vec<SettingsIssue>) -> Option<i32> {
     match root.get(key) {
         Some(Json::Null) | None => None,
-        Some(v) => v.as_i64().map(|v| v as i32),
+        Some(v) => {
+            let value = v.as_i64()?;
+            match i32::try_from(value) {
+                Ok(v) => Some(v),
+                Err(_) => {
+                    issues.push(SettingsIssue::new(
+                        key,
+                        format!("整数 {value} 超出 32 位范围,回退默认值。"),
+                    ));
+                    None
+                }
+            }
+        }
     }
 }
 
@@ -716,15 +750,23 @@ fn points_of(value: Option<&Json>) -> Vec<CurvePointSetting> {
     };
     let mut out = Vec::with_capacity(items.len());
     for item in items {
-        let Some(temp) = item.get("tempC").and_then(|v| v.as_i64()) else {
+        let Some(temp) = item
+            .get("tempC")
+            .and_then(|v| v.as_i64())
+            .and_then(|v| i32::try_from(v).ok())
+        else {
             continue;
         };
-        let Some(speed) = item.get("speed").and_then(|v| v.as_i64()) else {
+        let Some(speed) = item
+            .get("speed")
+            .and_then(|v| v.as_i64())
+            .and_then(|v| i32::try_from(v).ok())
+        else {
             continue;
         };
         out.push(CurvePointSetting {
-            temp_c: temp as i32,
-            speed: speed as i32,
+            temp_c: temp,
+            speed,
         });
     }
     out
@@ -786,6 +828,22 @@ mod tests {
         assert_eq!(s.mode, ThermalMode::Balanced);
         assert_eq!(s.theme, ThemePreference::System);
         assert_eq!(s.cpu_fan_speed, 70);
+    }
+
+    #[test]
+    fn json_rejects_out_of_range_integers_and_reports_issues() {
+        let text = r#"{"cpuFanSpeed":4294967297,"windowX":8589934592,"samplePeriodMs":4294968296}"#;
+        let (s, issues) = AppSettings::parse_json_with_issues(text).unwrap();
+        let d = AppSettings::default();
+        assert_eq!(s.cpu_fan_speed, d.cpu_fan_speed);
+        assert_eq!(s.window_x, None);
+        assert_eq!(s.sample_period_ms, d.sample_period_ms);
+        for field in ["cpuFanSpeed", "windowX", "samplePeriodMs"] {
+            assert!(
+                issues.iter().any(|i| i.field == field),
+                "missing SettingsIssue for {field}"
+            );
+        }
     }
 
     #[test]

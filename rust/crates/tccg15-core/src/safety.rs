@@ -84,15 +84,27 @@ impl FailSafeStateMachine {
         self.mode_when_tripped
     }
 
-    /// Replace options and fully reset (as `Configure`).
+    /// Replace options. If currently tripped, keep the pending restore promise
+    /// (and last-high timestamp) instead of silently stranding the hardware in
+    /// G mode; only the timing inputs are reset.
     pub fn configure(&mut self, options: FailSafeOptions) {
         self.options = options;
-        self.reset_locked();
+        if self.tripped {
+            self.high_since = None;
+            self.sensor_failure_streak = 0;
+        } else {
+            self.reset_locked();
+        }
     }
 
     pub fn set_enabled(&mut self, enabled: bool) {
         self.options.enabled = enabled;
-        self.reset_locked();
+        if self.tripped {
+            self.high_since = None;
+            self.sensor_failure_streak = 0;
+        } else {
+            self.reset_locked();
+        }
     }
 
     /// A user mode change cancels any pending restore while tripped.
@@ -290,5 +302,37 @@ mod tests {
         let d = m.tick(12_000, &miss, ThermalMode::Balanced);
         assert!(d.should_trip);
         assert_eq!(d.reason, FailSafeReason::SensorFailure);
+    }
+
+    #[test]
+    fn disabling_while_tripped_preserves_pending_restore() {
+        let mut m = FailSafeStateMachine::new(FailSafeOptions::default());
+        let hot = both(96, 50);
+        m.tick(0, &hot, ThermalMode::Custom);
+        assert!(m.tick(9_000, &hot, ThermalMode::Custom).should_trip);
+
+        m.set_enabled(false);
+        assert!(m.tripped());
+        assert_eq!(m.mode_when_tripped(), Some(ThermalMode::Custom));
+
+        let cool = both(50, 50);
+        assert!(!m.tick(30_000, &cool, ThermalMode::GMode).should_restore);
+        let d = m.tick(70_000, &cool, ThermalMode::GMode);
+        assert!(d.should_restore);
+        assert_eq!(d.mode_to_restore, Some(ThermalMode::Custom));
+    }
+
+    #[test]
+    fn configuring_while_tripped_preserves_pending_restore() {
+        let mut m = FailSafeStateMachine::new(FailSafeOptions::default());
+        let hot = both(96, 50);
+        m.tick(0, &hot, ThermalMode::Balanced);
+        assert!(m.tick(9_000, &hot, ThermalMode::Balanced).should_trip);
+        m.configure(FailSafeOptions {
+            enabled: false,
+            ..FailSafeOptions::default()
+        });
+        assert!(m.tripped());
+        assert_eq!(m.mode_when_tripped(), Some(ThermalMode::Balanced));
     }
 }

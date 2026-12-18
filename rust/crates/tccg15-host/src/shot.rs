@@ -170,17 +170,7 @@ pub fn render_all(dir: &Path, settings: &AppSettings) -> Result<u32, String> {
     Ok(count)
 }
 
-fn trace(message: &str) {
-    use std::io::Write;
-    let path = std::env::temp_dir().join("tccg15-shot.log");
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-    {
-        let _ = writeln!(file, "{message}");
-    }
-}
+fn trace(_message: &str) {}
 
 trait DemoSettings {
     fn fan_placeholder(&mut self);

@@ -13,22 +13,7 @@ use crate::types::*;
 use core::ffi::c_void;
 use core::ptr;
 
-fn trace(message: &str) {
-    use std::sync::OnceLock;
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    if !*ENABLED.get_or_init(|| std::env::var_os("TCCG15_WMI_TRACE").is_some()) {
-        return;
-    }
-    use std::io::Write;
-    let path = std::env::temp_dir().join("tccg15-wmi.log");
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-    {
-        let _ = writeln!(file, "{message}");
-    }
-}
+fn trace(_message: &str) {}
 
 // ---------------------------------------------------------------------------
 // IWbemLocator
@@ -355,7 +340,7 @@ impl WmiConnection {
             .ok_or_else(|| "ConnectServer returned null".to_string())?;
 
         // Impersonation, exactly as the C# session sets ImpersonationLevel = 3.
-        unsafe {
+        let hr = unsafe {
             ffi::CoSetProxyBlanket(
                 services.as_raw(),
                 RPC_C_AUTHN_WINNT,
@@ -365,7 +350,10 @@ impl WmiConnection {
                 RPC_C_IMP_LEVEL_IMPERSONATE,
                 ptr::null_mut(),
                 EOAC_NONE,
-            );
+            )
+        };
+        if failed(hr) {
+            return Err(format!("CoSetProxyBlanket failed: {}", hex(hr)));
         }
         trace("wmi: proxy blanket ok");
 

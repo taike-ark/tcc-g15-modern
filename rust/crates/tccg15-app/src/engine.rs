@@ -55,6 +55,9 @@ pub struct DiagState {
     pub sample_period_ms: u64,
     pub hidden: bool,
     pub safe_mode: bool,
+    pub mode_write_seq: u64,
+    pub mode_write_mode: Option<ThermalMode>,
+    pub mode_write_ok: Option<bool>,
 }
 
 impl Default for DiagState {
@@ -81,6 +84,9 @@ impl Default for DiagState {
             sample_period_ms: 1000,
             hidden: false,
             safe_mode: false,
+            mode_write_seq: 0,
+            mode_write_mode: None,
+            mode_write_ok: None,
         }
     }
 }
@@ -109,6 +115,7 @@ pub struct EngineHandle {
     diag: Arc<Mutex<DiagState>>,
     history: Arc<Mutex<HistoryBuffer>>,
     join: Option<JoinHandle<()>>,
+    restore_ok: Arc<AtomicBool>,
 }
 
 impl EngineHandle {
@@ -137,8 +144,10 @@ impl EngineHandle {
         self.send(EngineCommand::SetHidden(hidden));
     }
 
-    /// Stop the worker, restoring Balanced unless in safe mode. Bounded wait.
-    pub fn shutdown(mut self) {
+    /// Stop the worker, restoring Balanced unless in safe mode. Returns true
+    /// only when the worker confirmed the restore (or safe mode needs none).
+    /// A false result means the caller must retain the dirty-session marker.
+    pub fn shutdown(mut self) -> bool {
         let _ = self.tx.send(EngineCommand::Stop);
         if let Some(join) = self.join.take() {
             let (done_tx, done_rx) = mpsc::channel::<()>();
@@ -148,6 +157,7 @@ impl EngineHandle {
             });
             let _ = done_rx.recv_timeout(Duration::from_secs(2));
         }
+        self.restore_ok.load(Ordering::Acquire)
     }
 }
 
@@ -158,6 +168,7 @@ pub fn spawn(options: EngineOptions) -> EngineHandle {
     let history = options.history.clone();
     let heartbeat = Arc::new(AtomicU64::new(0));
     let running = Arc::new(AtomicBool::new(true));
+    let restore_ok = Arc::new(AtomicBool::new(false));
 
     {
         let diag = diag.clone();
@@ -186,6 +197,7 @@ pub fn spawn(options: EngineOptions) -> EngineHandle {
 
     let snapshot_for_thread = snapshot.clone();
     let diag_for_thread = diag.clone();
+    let restore_for_thread = restore_ok.clone();
     let join = thread::spawn(move || {
         run_engine(
             options,
@@ -194,6 +206,7 @@ pub fn spawn(options: EngineOptions) -> EngineHandle {
             diag_for_thread,
             heartbeat,
             running,
+            restore_for_thread,
         );
     });
 
@@ -203,6 +216,7 @@ pub fn spawn(options: EngineOptions) -> EngineHandle {
         diag,
         history,
         join: Some(join),
+        restore_ok,
     }
 }
 
@@ -213,6 +227,7 @@ fn run_engine(
     diag: Arc<Mutex<DiagState>>,
     heartbeat: Arc<AtomicU64>,
     running: Arc<AtomicBool>,
+    restore_ok: Arc<AtomicBool>,
 ) {
     let clock = MonotonicClock::new();
     let mut settings = options.settings.clone();
@@ -397,10 +412,14 @@ fn run_engine(
         let mut force = false;
         match rx.recv_timeout(Duration::from_millis(wait)) {
             Ok(EngineCommand::Stop) => {
-                if !safe_mode {
+                let ok = if safe_mode {
+                    true
+                } else {
                     let ok = session.set_mode(clock.now_ms(), ThermalMode::Balanced);
                     log.info(&format!("退出恢复 Balanced:成功={ok}"));
-                }
+                    ok
+                };
+                restore_ok.store(ok, Ordering::Release);
                 break;
             }
             Ok(command) => {
@@ -413,13 +432,18 @@ fn run_engine(
                     &mut period,
                     clock.now_ms(),
                     &log,
+                    &diag,
                 );
                 while let Ok(command) = rx.try_recv() {
                     if matches!(command, EngineCommand::Stop) {
-                        if !safe_mode {
+                        let ok = if safe_mode {
+                            true
+                        } else {
                             let ok = session.set_mode(clock.now_ms(), ThermalMode::Balanced);
                             log.info(&format!("退出恢复 Balanced:成功={ok}"));
-                        }
+                            ok
+                        };
+                        restore_ok.store(ok, Ordering::Release);
                         running.store(false, Ordering::Release);
                         heartbeat.store(clock.now_ms(), Ordering::Release);
                         return;
@@ -433,6 +457,7 @@ fn run_engine(
                         &mut period,
                         clock.now_ms(),
                         &log,
+                        &diag,
                     );
                 }
                 force = true;
@@ -490,10 +515,18 @@ fn handle_command(
     period: &mut u64,
     now_ms: u64,
     log: &Arc<Log>,
+    diag: &Arc<Mutex<DiagState>>,
 ) {
     match command {
         EngineCommand::SetMode(mode) => {
-            if session.set_mode(now_ms, mode) {
+            let ok = session.set_mode(now_ms, mode);
+            {
+                let mut d = diag.lock().unwrap_or_else(|p| p.into_inner());
+                d.mode_write_seq = d.mode_write_seq.wrapping_add(1);
+                d.mode_write_mode = Some(mode);
+                d.mode_write_ok = Some(ok);
+            }
+            if ok {
                 log.info(&format!("模式写入:{}", mode.display_name()));
             } else {
                 log.info(&format!("模式写入失败:{}", mode.display_name()));
@@ -516,5 +549,70 @@ fn handle_command(
             *period = effective_period(settings.sample_period_ms as u64, *hidden);
         }
         EngineCommand::Stop => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shutdown_reports_whether_balanced_restore_was_confirmed() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-tmp")
+            .join(format!("tccg15-engine-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let log = Arc::new(Log::open(dir.join("app.log")));
+        let make = |backend| EngineOptions {
+            backend,
+            settings: AppSettings::default(),
+            history: Arc::new(Mutex::new(HistoryBuffer::new(16))),
+            cached_fans: vec![(50, vec![1]), (51, vec![6])],
+            fans_cache_path: None,
+            safe_mode: false,
+            log: log.clone(),
+            on_update: Box::new(|| {}),
+        };
+
+        assert!(
+            spawn(make(Backend::Simulated { sine: true })).shutdown(),
+            "a confirmed Balanced write must return true"
+        );
+        assert!(
+            !spawn(make(Backend::Unavailable("test".into()))).shutdown(),
+            "unavailable hardware must keep the dirty marker"
+        );
+    }
+
+    #[test]
+    fn set_mode_command_reports_hardware_result_to_host() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-tmp")
+            .join(format!("tccg15-mode-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let log = Arc::new(Log::open(dir.join("app.log")));
+        let handle = spawn(EngineOptions {
+            backend: Backend::Simulated { sine: true },
+            settings: AppSettings::default(),
+            history: Arc::new(Mutex::new(HistoryBuffer::new(16))),
+            cached_fans: vec![(50, vec![1]), (51, vec![6])],
+            fans_cache_path: None,
+            safe_mode: false,
+            log,
+            on_update: Box::new(|| {}),
+        });
+        handle.send(EngineCommand::SetMode(ThermalMode::Custom));
+        let mut diag = handle.diag();
+        for _ in 0..300 {
+            diag = handle.diag();
+            if diag.mode_write_seq > 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(diag.mode_write_seq, 1);
+        assert_eq!(diag.mode_write_mode, Some(ThermalMode::Custom));
+        assert_eq!(diag.mode_write_ok, Some(true));
+        assert!(handle.shutdown());
     }
 }

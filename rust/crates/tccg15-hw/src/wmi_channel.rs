@@ -18,22 +18,7 @@ pub const WMI_CLASS: &str = "AWCCWmiMethodFunction";
 const IN_PARAM_CANDIDATES: [&str; 4] = ["arg2", "arg", "Arg0", "Argument"];
 const OUT_VALUE_CANDIDATES: [&str; 3] = ["argr", "arg1", "ReturnValue"];
 
-fn trace(message: &str) {
-    use std::sync::OnceLock;
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    if !*ENABLED.get_or_init(|| std::env::var_os("TCCG15_WMI_TRACE").is_some()) {
-        return;
-    }
-    use std::io::Write;
-    let path = std::env::temp_dir().join("tccg15-wmi.log");
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-    {
-        let _ = writeln!(file, "{message}");
-    }
-}
+fn trace(_message: &str) {}
 
 struct MethodBinding {
     method: AwccMethod,
@@ -143,11 +128,14 @@ impl WmiChannel {
         let mut last_error = None;
         for candidate in candidates {
             let result: Result<u32, String> = {
-                let binding = self
+                let Some(binding) = self
                     .bindings
                     .iter()
                     .find(|b| b.method == method)
-                    .expect("binding");
+                else {
+                    last_error = Some(format!("未找到 WMI 方法绑定:{}", method.wmi_name()));
+                    continue;
+                };
                 let Some(in_params) = binding.in_sig.spawn_instance() else {
                     trace("invoke: spawn_instance null");
                     last_error = Some("SpawnInstance 失败".to_string());

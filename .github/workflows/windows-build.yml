@@ -2,7 +2,7 @@ name: windows-build
 
 on:
   push:
-    branches: [main]
+    branches: [main, rust-v3]
   pull_request:
 
 jobs:
@@ -22,8 +22,28 @@ jobs:
       - name: Build tests
         run: dotnet build tests/TccG15.Tests/TccG15.Tests.csproj -c Release
 
-      # 离线门禁:语法/静态检查 + 132 项测试
+      # 离线门禁:语法/静态检查 + 133 项测试
       # gate 内部已编译并运行测试,不再重复 dotnet run。
       - name: Gate
         shell: powershell
         run: .\build\gate.ps1 -Run
+
+  rust:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      # cargo test --workspace + cargo build --release + --simulate --smoke
+      - name: Rust tests, release build and smoke
+        shell: pwsh
+        run: .\rust\test.ps1
+
+      # Keep clippy visible without blocking the build on pre-existing style lints.
+      - name: Rust clippy (advisory)
+        shell: pwsh
+        continue-on-error: true
+        run: cargo clippy --manifest-path rust\Cargo.toml --workspace --all-targets -- -D warnings

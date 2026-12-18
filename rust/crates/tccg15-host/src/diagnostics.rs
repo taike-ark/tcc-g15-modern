@@ -9,17 +9,7 @@ use tccg15_win::{com::wide, ffi, sys};
 
 use crate::cli::Cli;
 
-fn trace(message: &str) {
-    use std::io::Write;
-    let path = std::env::temp_dir().join("tccg15-boot.log");
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-    {
-        let _ = writeln!(file, "{message}");
-    }
-}
+fn trace(_message: &str) {}
 
 pub fn open_channel(simulated: bool) -> (Box<dyn AwccChannel>, Vec<(String, Option<String>)>, Option<String>) {
     if simulated {

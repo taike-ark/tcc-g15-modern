@@ -34,17 +34,7 @@ pub fn create_main() -> Option<HWND> {
     hwnd
 }
 
-fn boot(message: &str) {
-    use std::io::Write;
-    let path = std::env::temp_dir().join("tccg15-boot.log");
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-    {
-        let _ = writeln!(file, "{message}");
-    }
-}
+fn boot(_message: &str) {}
 
 pub unsafe extern "system" fn main_proc(
     hwnd: HWND,

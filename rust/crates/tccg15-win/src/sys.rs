@@ -1,4 +1,4 @@
-﻿//! System services: paths, elevation, process metrics, dialogs, clipboard.
+//! System services: paths, elevation, process metrics, dialogs, clipboard.
 #![allow(dead_code)]
 
 use crate::com::{from_wide, wide};
@@ -181,7 +181,15 @@ pub fn sleep_ms(ms: u32) {
 // Child processes
 // ---------------------------------------------------------------------------
 
-pub fn run_hidden(command_line: &str) -> Option<u32> {
+/// Run a child without a window. `application` is passed as lpApplicationName
+/// (an absolute path, so no PATH search), `command_line` is the full command
+/// line. Returns None on spawn failure or timeout; a timed-out child is
+/// terminated and never reported as exit code STILL_ACTIVE.
+pub fn run_hidden(application: &str, command_line: &str) -> Option<u32> {
+    let app: Vec<u16> = application
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
     let mut cmd: Vec<u16> = command_line.encode_utf16().collect();
     cmd.push(0);
     unsafe {
@@ -189,7 +197,7 @@ pub fn run_hidden(command_line: &str) -> Option<u32> {
         si.cb = core::mem::size_of::<STARTUPINFOW>() as u32;
         let mut pi: PROCESS_INFORMATION = core::mem::zeroed();
         let ok = ffi::CreateProcessW(
-            core::ptr::null(),
+            app.as_ptr(),
             cmd.as_mut_ptr(),
             core::ptr::null(),
             core::ptr::null(),
@@ -203,7 +211,15 @@ pub fn run_hidden(command_line: &str) -> Option<u32> {
         if ok == 0 {
             return None;
         }
-        ffi::WaitForSingleObject(pi.hProcess, 60_000);
+        let wait = ffi::WaitForSingleObject(pi.hProcess, 15_000);
+        if wait != 0 {
+            // WAIT_TIMEOUT (0x102) or a wait failure: never report
+            // STILL_ACTIVE (259) as a normal exit code.
+            ffi::TerminateProcess(pi.hProcess, 1);
+            ffi::CloseHandle(pi.hProcess);
+            ffi::CloseHandle(pi.hThread);
+            return None;
+        }
         let mut code: u32 = 0;
         ffi::GetExitCodeProcess(pi.hProcess, &mut code);
         ffi::CloseHandle(pi.hProcess);
@@ -462,4 +478,3 @@ pub fn command_line_with_args(args: &[String]) -> String {
     }
     s
 }
-

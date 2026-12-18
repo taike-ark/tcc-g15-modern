@@ -11,6 +11,7 @@ pub struct SnapshotCell {
     seq: AtomicU64,
     data: UnsafeCell<ThermalSnapshot>,
     fallback: Mutex<ThermalSnapshot>,
+    write_lock: Mutex<()>,
 }
 
 // SAFETY: writes are serialized by the single engine thread and guarded by the
@@ -24,10 +25,15 @@ impl SnapshotCell {
             seq: AtomicU64::new(0),
             data: UnsafeCell::new(value),
             fallback: Mutex::new(value),
+            write_lock: Mutex::new(()),
         }
     }
 
     pub fn publish(&self, value: ThermalSnapshot) {
+        // Serialize writers even if a future caller accidentally publishes from
+        // more than one thread; the seqlock's single-writer invariant is then
+        // enforced at runtime rather than only by convention.
+        let _write = self.write_lock.lock().unwrap_or_else(|p| p.into_inner());
         self.seq.fetch_add(1, Ordering::Release); // odd: writer active
         fence(Ordering::Release);
         unsafe {

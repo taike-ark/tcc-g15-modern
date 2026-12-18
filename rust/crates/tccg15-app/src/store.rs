@@ -26,8 +26,11 @@ impl SettingsStore {
         let mut issues = Vec::new();
         let raw = if self.path.exists() {
             match fs::read_to_string(&self.path) {
-                Ok(text) => match AppSettings::parse_json(&text) {
-                    Ok(s) => Some(s),
+                Ok(text) => match AppSettings::parse_json_with_issues(&text) {
+                    Ok((s, parse_issues)) => {
+                        issues.extend(parse_issues);
+                        Some(s)
+                    }
                     Err(e) => {
                         issues.push(SettingsIssue::new("file", format!("读取配置失败,使用默认值:{e}")));
                         None

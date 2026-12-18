@@ -190,7 +190,7 @@ impl HistoryBuffer {
             }
         }
 
-        if cpu_n > 0 || gpu_n > 0 {
+        if cpu_n > 0 || gpu_n > 0 || cpu_rpm_n > 0 || gpu_rpm_n > 0 {
             result.push(HistorySample {
                 at_ms: bucket_time,
                 cpu_c: if cpu_n > 0 {
@@ -337,5 +337,23 @@ mod tests {
         assert_eq!(d[0].at_ms, 0);
         assert_eq!(d[1].cpu_c, Some(85));
         assert_eq!(d[1].at_ms, 70_000);
+    }
+
+    #[test]
+    fn downsample_keeps_final_rpm_only_bucket() {
+        let mut h = HistoryBuffer::new(8);
+        h.add(HistorySample {
+            at_ms: 0,
+            cpu_rpm: Some(1_000),
+            ..Default::default()
+        });
+        h.add(HistorySample {
+            at_ms: 1_000,
+            cpu_rpm: Some(2_000),
+            ..Default::default()
+        });
+        let d = h.downsample(60_000);
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].cpu_rpm, Some(1_500));
     }
 }

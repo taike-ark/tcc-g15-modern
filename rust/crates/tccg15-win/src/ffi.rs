@@ -133,6 +133,7 @@ extern "system" {
     ) -> HANDLE;
     pub fn CloseHandle(hObject: HANDLE) -> BOOL;
     pub fn WaitForSingleObject(hHandle: HANDLE, dwMilliseconds: u32) -> u32;
+    pub fn TerminateProcess(hProcess: HANDLE, uExitCode: u32) -> BOOL;
     pub fn ReleaseMutex(hMutex: HANDLE) -> BOOL;
     pub fn GetCurrentProcessId() -> u32;
     pub fn GetCurrentProcess() -> HANDLE;

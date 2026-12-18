@@ -4,51 +4,86 @@ use std::path::Path;
 
 use tccg15_win::sys;
 
+use crate::paths::DataPaths;
+
 /// The Rust edition must own a separate task so it can never overwrite or
 /// delete the C# edition's `TCC-G15-Modern` autostart entry.
 pub const TASK_NAME: &str = "TCC-G15-Modern-Rust";
 const LEGACY_TASK: &str = "TCC_G15";
 
 pub fn is_enabled() -> bool {
-    let cmd = format!("schtasks /Query /TN \"{TASK_NAME}\" >nul 2>nul");
-    sys::run_hidden(&cmd).map(|code| code == 0).unwrap_or(false)
+    let schtasks = schtasks_exe();
+    let cmd = format!("\"{schtasks}\" /Query /TN \"{TASK_NAME}\"");
+    sys::run_hidden(&schtasks, &cmd).map(|code| code == 0).unwrap_or(false)
 }
 
 pub fn legacy_task_present() -> bool {
-    let cmd = format!("schtasks /Query /TN \"{LEGACY_TASK}\" >nul 2>nul");
-    sys::run_hidden(&cmd).map(|code| code == 0).unwrap_or(false)
+    let schtasks = schtasks_exe();
+    let cmd = format!("\"{schtasks}\" /Query /TN \"{LEGACY_TASK}\"");
+    sys::run_hidden(&schtasks, &cmd).map(|code| code == 0).unwrap_or(false)
 }
 
 pub fn set_enabled(exe: &Path, enabled: bool) -> Result<(), String> {
+    let schtasks = schtasks_exe();
     if enabled {
         let xml = task_xml(exe);
-        let temp = std::env::temp_dir().join("tccg15-autostart.xml");
+        // Private per-user data dir + unique name + CREATE_NEW: %TEMP% is shared
+        // and a fixed name could be pre-created as a symlink/hardlink and
+        // redirected into a privileged write.
+        let paths = DataPaths::resolve();
+        paths.ensure();
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let temp = paths.dir.join(format!(
+            "tccg15-autostart-{}-{nonce:x}.xml",
+            std::process::id()
+        ));
         let mut bytes: Vec<u8> = vec![0xFF, 0xFE];
         for unit in xml.encode_utf16() {
             bytes.push((unit & 0xFF) as u8);
             bytes.push((unit >> 8) as u8);
         }
-        std::fs::write(&temp, bytes).map_err(|e| format!("写入任务定义失败:{e}"))?;
+        {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temp)
+                .map_err(|e| format!("创建任务定义失败:{e}"))?;
+            if let Err(e) = file.write_all(&bytes).and_then(|_| file.flush()) {
+                let _ = std::fs::remove_file(&temp);
+                return Err(format!("写入任务定义失败:{e}"));
+            }
+        }
         let cmd = format!(
-            "schtasks /Create /TN \"{TASK_NAME}\" /XML \"{}\" /F",
+            "\"{schtasks}\" /Create /TN \"{TASK_NAME}\" /XML \"{}\" /F",
             temp.display()
         );
-        let code = sys::run_hidden(&cmd).ok_or_else(|| "无法运行 schtasks。".to_string())?;
+        let result = sys::run_hidden(&schtasks, &cmd);
         let _ = std::fs::remove_file(&temp);
+        let code = result.ok_or_else(|| "无法运行 schtasks(超时或启动失败)。".to_string())?;
         if code == 0 {
             Ok(())
         } else {
             Err(format!("创建自启任务失败(schtasks exit {code})。"))
         }
     } else {
-        let cmd = format!("schtasks /Delete /TN \"{TASK_NAME}\" /F >nul 2>nul");
-        let code = sys::run_hidden(&cmd).ok_or_else(|| "无法运行 schtasks。".to_string())?;
+        let cmd = format!("\"{schtasks}\" /Delete /TN \"{TASK_NAME}\" /F");
+        let code = sys::run_hidden(&schtasks, &cmd)
+            .ok_or_else(|| "无法运行 schtasks(超时或启动失败)。".to_string())?;
         if code == 0 {
             Ok(())
         } else {
             Err(format!("删除自启任务失败(schtasks exit {code})。"))
         }
     }
+}
+
+fn schtasks_exe() -> String {
+    let root = sys::env_var("SystemRoot").unwrap_or_else(|| r"C:\Windows".to_string());
+    format!(r"{root}\System32\schtasks.exe")
 }
 
 fn task_xml(exe: &Path) -> String {

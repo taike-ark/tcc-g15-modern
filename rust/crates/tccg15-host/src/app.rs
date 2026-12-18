@@ -13,7 +13,7 @@ use tccg15_app::perf::PerfMeter;
 use tccg15_app::session_marker::SessionMarker;
 use tccg15_app::store::SettingsStore;
 use tccg15_core::history::{take_window, HistoryBuffer, HistorySample};
-use tccg15_core::model::{ChannelHealth, ThermalSnapshot};
+use tccg15_core::model::ChannelHealth;
 use tccg15_core::protocol::ThermalMode;
 use tccg15_core::settings::{AppSettings, ThemePreference};
 use tccg15_ui::render::Renderer;
@@ -79,6 +79,8 @@ pub struct Host {
     boot_at: Instant,
     first_frame_logged: bool,
     hidden_state: bool,
+    pending_mode: Option<ThermalMode>,
+    mode_result_seq: u64,
 }
 
 impl Host {
@@ -184,6 +186,8 @@ impl Host {
             boot_at: Instant::now(),
             first_frame_logged: false,
             hidden_state: false,
+            pending_mode: None,
+            mode_result_seq: 0,
         };
         host.perf = PerfMeter::new(host.cli.perf, Some(host.log.clone()));
         host.renderer = Self::create_renderer(hwnd);
@@ -290,11 +294,37 @@ impl Host {
     }
 
     pub fn sync(&mut self) {
-        let Some(engine) = &self.engine else {
-            return;
+        let (snapshot, diag) = {
+            let Some(engine) = &self.engine else {
+                return;
+            };
+            (engine.snapshot(), engine.diag())
         };
-        let snapshot: ThermalSnapshot = engine.snapshot();
-        let diag = engine.diag();
+
+        // Mode commands are asynchronous. Persist only after the hardware
+        // worker confirms the write; otherwise a failed switch would be
+        // saved and re-applied on the next start.
+        if diag.mode_write_seq != self.mode_result_seq {
+            self.mode_result_seq = diag.mode_write_seq;
+            if let (Some(mode), Some(ok)) = (diag.mode_write_mode, diag.mode_write_ok) {
+                if self.pending_mode == Some(mode) {
+                    self.pending_mode = None;
+                    if ok {
+                        self.settings.mode = mode;
+                        self.ui.settings = self.settings.clone();
+                        self.save_settings();
+                        self.ui.set_toast(format!("已切换到 {}", mode.display_name()));
+                    } else {
+                        self.ui.settings = self.settings.clone();
+                        self.ui.set_toast(format!(
+                            "切换到 {} 失败:配置未保存",
+                            mode.display_name()
+                        ));
+                    }
+                }
+            }
+        }
+
         self.ui.snapshot = snapshot;
         self.ui.diag.backend = diag.backend.clone();
         self.ui.diag.channel_error = diag.channel_error.clone();
@@ -484,10 +514,13 @@ impl Host {
         };
         if let Some(engine) = &self.engine {
             engine.set_mode(next);
+            self.pending_mode = Some(next);
+            self.ui
+                .set_toast(format!("正在切换到 {}", next.display_name()));
+        } else {
+            self.settings.mode = next;
+            self.save_settings();
         }
-        self.settings.mode = next;
-        self.save_settings();
-        self.ui.set_toast(format!("已切换到 {}", next.display_name()));
         self.invalidate();
     }
 
@@ -499,12 +532,15 @@ impl Host {
                     self.invalidate();
                 }
                 Action::SetMode(mode) => {
-                    self.settings.mode = mode;
                     if let Some(engine) = &self.engine {
                         engine.set_mode(mode);
+                        self.pending_mode = Some(mode);
+                        self.ui
+                            .set_toast(format!("正在切换到 {}", mode.display_name()));
+                    } else {
+                        self.settings.mode = mode;
+                        self.save_settings();
                     }
-                    self.save_settings();
-                    self.ui.set_toast(format!("已切换到 {}", mode.display_name()));
                 }
                 Action::OpenCustomCurve => {
                     self.ui.show_custom_hint = false;
@@ -608,8 +644,12 @@ impl Host {
                     if sys::is_admin() {
                         self.ui.set_toast("当前已是管理员");
                     } else {
-                        elevate::relaunch(&self.cli);
-                        self.quitting = true;
+                        if elevate::relaunch(&self.cli) {
+                            self.quitting = true;
+                        } else {
+                            // 用户可能在 UAC 点取消:失败时保持当前实例继续运行。
+                            self.ui.set_toast("提权已取消或失败,程序继续运行");
+                        }
                     }
                 }
                 Action::CopyReport => self.copy_report(),
@@ -732,14 +772,21 @@ impl Host {
 
     pub fn shutdown(&mut self) {
         self.save_geometry();
-        if let Some(engine) = self.engine.take() {
-            engine.shutdown();
-        }
+        let restore_ok = match self.engine.take() {
+            Some(engine) => engine.shutdown(),
+            None => true,
+        } || self.cli.safe_mode;
         self.hotkey.unregister();
         if let Some(mut tray) = self.tray.take() {
             tray.remove();
         }
-        self.marker.clear();
+        if restore_ok {
+            self.marker.clear();
+        } else {
+            // 超时/驱动拒绝时不能清掉脏标记:下次启动要靠它重试 Balanced。
+            self.log
+                .info("退出恢复未确认,保留运行标记(session.marker)供下次启动重试。");
+        }
         let _ = self.store.save(&self.settings);
         self.log.info("退出流程完成。");
     }
@@ -929,7 +976,8 @@ impl Host {
                 unsafe { tccg15_win::ffi::InvalidateRect(self.flyout_hwnd, core::ptr::null(), 0) };
             }
             crate::flyout::FlyoutAction::Quit => {
-                self.quitting = true;
+                self.hide_flyout();
+                self.handle_actions(vec![Action::Quit]);
             }
         }
     }

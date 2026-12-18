@@ -26,21 +26,6 @@ use app::Host;
 
 fn main() {
     tccg15_win::gui::enable_dpi_awareness();
-    boot(&format!(
-        "main: {:?}",
-        std::env::args().collect::<Vec<_>>()
-    ));
-    std::panic::set_hook(Box::new(|info| {
-        let path = std::env::temp_dir().join("tccg15-panic.log");
-        if let Ok(mut file) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-        {
-            use std::io::Write;
-            let _ = writeln!(file, "{info}");
-        }
-    }));
     let cli = cli::parse(std::env::args().skip(1));
     if cli.perf_trace {
         std::env::set_var("TCCG15_PERF_TRACE", "1");
@@ -56,6 +41,24 @@ fn main() {
     paths.ensure();
     let log = Arc::new(Log::open(paths.log_file.clone()));
     boot("main: log open");
+    // Panic reports go to the per-user data directory under a fresh name and
+    // never include the command line (which may contain imported file paths).
+    let panic_dir = paths.dir.clone();
+    std::panic::set_hook(Box::new(move |info| {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = panic_dir.join(format!("panic-{}-{nonce:x}.log", std::process::id()));
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            use std::io::Write;
+            let _ = writeln!(file, "{info}");
+        }
+    }));
     if paths.used_fallback {
         log.info(&format!(
             "数据目录回退到:{}",
@@ -234,14 +237,4 @@ fn main() {
     drop(host);
 }
 
-fn boot(message: &str) {
-    use std::io::Write;
-    let path = std::env::temp_dir().join("tccg15-boot.log");
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-    {
-        let _ = writeln!(file, "{message}");
-    }
-}
+fn boot(_message: &str) {}
