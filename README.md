@@ -10,7 +10,7 @@ Dell G15 的现代热控工具：**.NET 8 + WPF 原生重写，零第三方 NuGe
 ![platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-2F81F7)
 ![license](https://img.shields.io/badge/license-GPL--3.0-3FB950)
 
-> 版本说明：`main` 分支的 C# 版本为 **1.0.0**；Rust 并行分支 `rust-v3` 当前为 **3.0.1**（安装包见 Release `rust-v3.0.1`）。
+> **C# 旧版分支**：本分支 `csharp-main` 保留 C# / .NET 8 + WPF 版本（v1.0.0，含审计修复）。默认分支 `main` 已切换为 Rust v3 版，见 [Rust 文档](https://github.com/taike-ark/tcc-g15-modern/blob/main/rust/README.md)。
 
 ![概览](docs/mockups/shot-overview-dark.png)
 
