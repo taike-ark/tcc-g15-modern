@@ -372,7 +372,10 @@ internal sealed partial class HostRuntime : IShellHost, IModeController, ITrayFl
             _log.Warn("安全模式:不写任何硬件(模式/占空比)。");
         }
 
-        _marker.Begin(_settings.Mode);
+        if (!_marker.Begin(_settings.Mode))
+        {
+            _log.Warn("写入运行标记失败,崩溃后的模式恢复能力将受影响。");
+        }
     }
 
 
@@ -650,7 +653,7 @@ internal sealed partial class HostRuntime : IShellHost, IModeController, ITrayFl
 
     // ── IModeController(采样线程也会调用) ──────────────────────
 
-    public bool TryApplyMode(ThermalMode mode)
+    public bool TryApplyMode(ThermalMode mode, bool userInitiated = true)
     {
         if (_safeMode)
         {
@@ -666,8 +669,15 @@ internal sealed partial class HostRuntime : IShellHost, IModeController, ITrayFl
         }
 
         _settings = _settings with { Mode = mode };
-        _failSafe.NotifyUserModeChanged(mode);
-        _marker.Begin(mode);
+        if (userInitiated)
+        {
+            // 只有用户主动切换才取消「复位时恢复原模式」;失效保护内部写 G 模式不能取消。
+            _failSafe.NotifyUserModeChanged(mode);
+        }
+        if (!_marker.Begin(mode))
+        {
+            _log.Warn("写入运行标记失败,崩溃后的模式恢复能力将受影响。");
+        }
         TrySave(_settings);
         _log.Info($"模式切换为 {ThermalModes.ToLegacyName(mode)}。");
         return true;
@@ -832,7 +842,13 @@ internal sealed partial class HostRuntime : IShellHost, IModeController, ITrayFl
         try
         {
             Directory.CreateDirectory(path);
-            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{path}\"") { UseShellExecute = true });
+            var info = new ProcessStartInfo("explorer.exe")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            info.ArgumentList.Add(path);
+            Process.Start(info);
         }
         catch (Exception ex) when (ex is IOException or System.ComponentModel.Win32Exception)
         {
@@ -851,48 +867,97 @@ internal sealed partial class HostRuntime : IShellHost, IModeController, ITrayFl
         _allowExit = true;
         _log.Info("正在退出…");
 
-        try
+        // 每一步独立保护:前面的清理失败(文件 IO、COM、托盘)不能跳过
+        // 关键的「恢复 Balanced」,也不能阻止 finally 里的进程退出。
+        void Step(Action action, string label)
+        {
+            try
+            {
+                action();
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                _log.Warn($"退出清理失败({label}):{ex.Message}");
+            }
+        }
+
+        Step(() =>
         {
             _loop?.Stop();
             _loop?.Dispose();
             _loop = null;
-
+        }, "采样循环");
+        Step(() =>
+        {
             _hotkey?.Dispose();
             _hotkey = null;
+        }, "热键");
+        Step(() =>
+        {
             _hotkeyBackend?.Dispose();
             _hotkeyBackend = null;
-
-            TccG15.Ui.Theming.ThemeManager.StopWatching();
-
+        }, "热键后端");
+        Step(() => TccG15.Ui.Theming.ThemeManager.StopWatching(), "主题监听");
+        Step(() =>
+        {
             _tray?.Dispose();
             _tray = null;
+        }, "托盘");
+        Step(SaveWindowGeometry, "保存窗口位置");
 
-            SaveWindowGeometry();
-
-            // 退出恢复:不能把风扇留在自定义占空比上(旧版也没有做到,新版必须做)。
-            if (!_safeMode)
+        // 退出恢复:不能把风扇留在自定义占空比上。单独保护,并只在恢复成功后清标记;
+        // 失败则留下 session.marker,下次启动 RestoreDirtyState 会再试 Balanced。
+        bool restored = true;
+        if (!_safeMode)
+        {
+            try
             {
-                _device.SetMode(ThermalMode.Balanced);
+                restored = _device.SetMode(ThermalMode.Balanced);
+                if (!restored)
+                {
+                    _log.Error("退出恢复 Balanced 失败(驱动拒绝写入),保留运行标记。");
+                }
             }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                restored = false;
+                _log.Error("退出恢复 Balanced 异常:" + ex);
+            }
+        }
 
-            _marker.Clear();
-            _session.History?.Clear();
-            _device.Dispose();
+        if (restored)
+        {
+            Step(_marker.Clear, "清除运行标记");
+        }
+        else
+        {
+            _log.Warn("恢复未成功,保留运行标记;下次启动会重试 Balanced。");
+        }
+
+        Step(() => _session.History?.Clear(), "清理历史");
+        Step(() => _device.Dispose(), "释放硬件通道");
+        Step(() =>
+        {
             _gpuTemperature?.Dispose();
             _gpuTemperature = null;
+        }, "释放 NVML");
+        Step(() =>
+        {
             _singleInstance?.Dispose();
             _singleInstance = null;
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            _log.Error("退出清理异常:" + ex);
-        }
-        finally
+        }, "释放单实例");
+
+        try
         {
             _log.Info($"=== 退出完成(运行 {_uptime.Elapsed:hh\\:mm\\:ss}) ===");
             _log.Dispose();
-            _application?.Shutdown();
         }
+        catch (Exception)
+        {
+            // 日志释放失败不能挡住进程退出。
+        }
+
+        _application?.Shutdown();
     }
 
     private void TrySave(AppSettings settings)

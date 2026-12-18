@@ -1,5 +1,3 @@
-using System.Diagnostics;
-
 namespace TccG15.App.Startup;
 
 /// <summary>
@@ -11,31 +9,5 @@ public static class LegacyTaskProbe
     public const string LegacyTaskName = "TCC_G15";
 
     public static bool Exists()
-    {
-        var info = new ProcessStartInfo("schtasks.exe", $"/query /tn \"{LegacyTaskName}\"")
-        {
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-        };
-
-        try
-        {
-            using Process? process = Process.Start(info);
-            if (process is null)
-            {
-                return false;
-            }
-
-            _ = process.StandardOutput.ReadToEnd();
-            _ = process.StandardError.ReadToEnd();
-            process.WaitForExit(10_000);
-            return process.ExitCode == 0;
-        }
-        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
-        {
-            return false;
-        }
-    }
+        => SchtasksRunner.Run($"/query /tn \"{LegacyTaskName}\"", 10_000, out _);
 }

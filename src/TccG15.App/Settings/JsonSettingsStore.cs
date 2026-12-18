@@ -24,6 +24,7 @@ public sealed class JsonSettingsStore : ISettingsStore
     };
 
     private readonly string _path;
+    private readonly object _saveSync = new();
 
     public JsonSettingsStore(string path) => _path = path ?? throw new ArgumentNullException(nameof(path));
 
@@ -69,22 +70,33 @@ public sealed class JsonSettingsStore : ISettingsStore
     {
         ArgumentNullException.ThrowIfNull(settings);
 
-        string directory = System.IO.Path.GetDirectoryName(_path) ?? ".";
-        Directory.CreateDirectory(directory);
-
-        string temp = _path + ".tmp";
-        string json = JsonSerializer.Serialize(settings, JsonOptions);
-
-        // 先落盘临时文件(并 flush),再原子替换。
-        using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
-        using (var writer = new StreamWriter(stream))
+        // 采样线程(失效保护切模式)和 UI 线程(改设置)都会保存同一份配置:
+        // 串行化保存 + 每次唯一临时文件名,避免固定 .tmp 并发 IOException。
+        lock (_saveSync)
         {
-            writer.Write(json);
-            writer.Flush();
-            stream.Flush(flushToDisk: true);
-        }
+            string directory = System.IO.Path.GetDirectoryName(_path) ?? ".";
+            Directory.CreateDirectory(directory);
 
-        File.Move(temp, _path, overwrite: true);
+            string temp = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            string json = JsonSerializer.Serialize(settings, JsonOptions);
+            try
+            {
+                // 先落盘临时文件(并 flush),再原子替换。CreateNew 不跟随已存在的链接。
+                using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                using (var writer = new StreamWriter(stream))
+                {
+                    writer.Write(json);
+                    writer.Flush();
+                    stream.Flush(flushToDisk: true);
+                }
+
+                File.Move(temp, _path, overwrite: true);
+            }
+            finally
+            {
+                TryDelete(temp);
+            }
+        }
     }
 
     /// <summary>导出到任意路径(原子写;用于设置页的「导出配置」)。</summary>
@@ -93,23 +105,45 @@ public sealed class JsonSettingsStore : ISettingsStore
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
-        string? directory = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(path));
-        if (!string.IsNullOrEmpty(directory))
+        lock (_saveSync)
         {
-            Directory.CreateDirectory(directory);
-        }
+            string? directory = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(path));
+            if (!string.IsNullOrEmpty(directory))
+            {
+                Directory.CreateDirectory(directory);
+            }
 
-        string temp = path + ".tmp";
-        string json = JsonSerializer.Serialize(settings, JsonOptions);
-        using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
-        using (var writer = new StreamWriter(stream))
+            string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            string json = JsonSerializer.Serialize(settings, JsonOptions);
+            try
+            {
+                using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                using (var writer = new StreamWriter(stream))
+                {
+                    writer.Write(json);
+                    writer.Flush();
+                    stream.Flush(flushToDisk: true);
+                }
+
+                File.Move(temp, path, overwrite: true);
+            }
+            finally
+            {
+                TryDelete(temp);
+            }
+        }
+    }
+
+    private static void TryDelete(string path)
+    {
+        try
         {
-            writer.Write(json);
-            writer.Flush();
-            stream.Flush(flushToDisk: true);
+            File.Delete(path);
         }
-
-        File.Move(temp, path, overwrite: true);
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // 临时文件清理失败不掩盖原始保存结果。
+        }
     }
 
     /// <summary>

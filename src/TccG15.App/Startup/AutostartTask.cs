@@ -1,5 +1,5 @@
-using System.Diagnostics;
 using System.Security;
+using System.Text;
 
 namespace TccG15.App.Startup;
 
@@ -78,23 +78,51 @@ public static class AutostartTask
 """;
     }
 
-    /// <summary>把生成的 XML 写到指定目录(默认 <c>%TEMP%</c>),返回路径。</summary>
+    /// <summary>
+    /// 把生成的 XML 写到指定目录(默认应用数据目录),返回路径。
+    /// 文件名含 PID + GUID 且用 CreateNew 打开,避免共享临时目录里的预置链接。
+    /// </summary>
     public static string WriteTaskXml(string exePath, string arguments = DefaultArguments, string? directory = null)
     {
-        string targetDir = directory ?? System.IO.Path.GetTempPath();
+        string targetDir = directory ?? System.IO.Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "TccG15Modern");
         Directory.CreateDirectory(targetDir);
-        string path = System.IO.Path.Combine(targetDir, $"tcc-g15-task-{Environment.ProcessId}.xml");
-        File.WriteAllText(path, BuildTaskXml(exePath, arguments), System.Text.Encoding.Unicode);
-        return path;
+        string path = System.IO.Path.Combine(targetDir, $"tcc-g15-task-{Environment.ProcessId}-{Guid.NewGuid():N}.xml");
+        try
+        {
+            using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (var writer = new StreamWriter(stream, new UnicodeEncoding(bigEndian: false, byteOrderMark: true)))
+            {
+                writer.Write(BuildTaskXml(exePath, arguments));
+                writer.Flush();
+                stream.Flush(flushToDisk: true);
+            }
+
+            return path;
+        }
+        catch
+        {
+            try
+            {
+                File.Delete(path);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // 清理失败不掩盖原始异常。
+            }
+
+            throw;
+        }
     }
 
     /// <summary>创建/覆盖任务计划。需要管理员权限。</summary>
-    public static bool TryCreate(string exePath, out string output)
+    public static bool TryCreate(string exePath, out string output, string? directory = null)
     {
         string xmlPath;
         try
         {
-            xmlPath = WriteTaskXml(exePath);
+            xmlPath = WriteTaskXml(exePath, directory: directory);
         }
         catch (Exception ex)
         {
@@ -113,7 +141,7 @@ public static class AutostartTask
             {
                 File.Delete(xmlPath);
             }
-            catch (IOException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 // 临时文件删不掉不影响功能。
             }
@@ -125,35 +153,5 @@ public static class AutostartTask
     public static bool Exists(out string output) => RunSchtasks($"/query /tn \"{TaskName}\"", out output);
 
     private static bool RunSchtasks(string arguments, out string output)
-    {
-        var info = new ProcessStartInfo("schtasks.exe")
-        {
-            Arguments = arguments,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-        };
-
-        try
-        {
-            using Process? process = Process.Start(info);
-            if (process is null)
-            {
-                output = "无法启动 schtasks.exe";
-                return false;
-            }
-
-            string stdout = process.StandardOutput.ReadToEnd();
-            string stderr = process.StandardError.ReadToEnd();
-            process.WaitForExit(15_000);
-            output = string.IsNullOrWhiteSpace(stderr) ? stdout : stderr;
-            return process.ExitCode == 0;
-        }
-        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
-        {
-            output = $"调用 schtasks 失败:{ex.Message}";
-            return false;
-        }
-    }
+        => SchtasksRunner.Run(arguments, 15_000, out output);
 }

@@ -9,7 +9,7 @@ public sealed class SettingsToleranceTests
     [Fact]
     public void UnknownEnumValuesFallBackToDefaults()
     {
-        string dir = Path.Combine(Path.GetTempPath(), "tccg15-settings-" + Guid.NewGuid().ToString("N"));
+        string dir = Path.Combine(AppContext.BaseDirectory, "test-tmp", "tccg15-settings-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         try
         {

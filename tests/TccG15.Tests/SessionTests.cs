@@ -18,7 +18,9 @@ internal sealed class FakeModeController(ThermalMode initial = ThermalMode.Balan
 
     public bool AcceptWrites { get; set; } = true;
 
-    public bool TryApplyMode(ThermalMode mode)
+    public FailSafeStateMachine? FailSafe { get; set; }
+
+    public bool TryApplyMode(ThermalMode mode, bool userInitiated = true)
     {
         Applied++;
         if (!AcceptWrites)
@@ -27,6 +29,12 @@ internal sealed class FakeModeController(ThermalMode initial = ThermalMode.Balan
         }
 
         CurrentMode = mode;
+        if (userInitiated)
+        {
+            // 模拟 HostRuntime.TryApplyMode:用户主动切换会取消恢复承诺;
+            // 失效保护内部写 G 模式必须传 userInitiated:false,不能取消。
+            FailSafe?.NotifyUserModeChanged(mode);
+        }
         return true;
     }
 }
@@ -54,7 +62,7 @@ public sealed class SessionTests
         var device = new AwccDevice(channel, clock);
         IReadOnlyList<FanDescriptor> fans = FanDiscovery.Discover(device);
         var failsafe = new FailSafeStateMachine(clock);
-        var mode = new FakeModeController(initialMode);
+        var mode = new FakeModeController(initialMode) { FailSafe = failsafe };
         var session = new ThermalSession(device, clock, mode, fans, failsafe, sessionOptions, gpuTemperature);
         return (session, channel, mode, clock, failsafe);
     }
