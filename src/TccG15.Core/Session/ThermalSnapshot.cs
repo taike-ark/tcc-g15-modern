@@ -34,7 +34,11 @@ public interface IModeController
 {
     ThermalMode CurrentMode { get; }
 
-    bool TryApplyMode(ThermalMode mode);
+    /// <summary>
+    /// 写硬件并保存模式。<paramref name="userInitiated"/> 为 false 表示失效保护/
+    /// 通道恢复等内部动作:不能取消「复位时恢复原模式」的承诺。
+    /// </summary>
+    bool TryApplyMode(ThermalMode mode, bool userInitiated = true);
 }
 
 /// <summary>采样参数。</summary>

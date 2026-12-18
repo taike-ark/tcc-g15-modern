@@ -178,7 +178,7 @@ internal sealed partial class HostRuntime
         }
 
         bool ok = enabled
-            ? AutostartTask.TryCreate(exePath, out string output)
+            ? AutostartTask.TryCreate(exePath, out string output, AppPaths.DataDirectory)
             : AutostartTask.TryDelete(out output);
 
         if (!ok)

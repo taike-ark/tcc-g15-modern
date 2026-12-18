@@ -170,7 +170,7 @@ public sealed class ThermalSession
                 // 失败按 5 秒退避,避免每个 Tick 都打一次 COM 写。
                 if (_restorePending && _clock.Now >= _nextRestoreAttempt)
                 {
-                    if (_modeController.TryApplyMode(_restoreTarget))
+                    if (_modeController.TryApplyMode(_restoreTarget, userInitiated: false))
                     {
                         lock (_sync)
                         {
@@ -199,7 +199,7 @@ public sealed class ThermalSession
             }
             if (failSafe.ShouldTrip)
             {
-                if (_modeController.TryApplyMode(ThermalMode.GMode))
+                if (_modeController.TryApplyMode(ThermalMode.GMode, userInitiated: false))
                 {
                     mode = ThermalMode.GMode;
                 }
@@ -211,7 +211,7 @@ public sealed class ThermalSession
                 }
             }
             else if (failSafe.ShouldRestore && failSafe.ModeToRestore is ThermalMode restoreTo
-                     && _modeController.TryApplyMode(restoreTo))
+                     && _modeController.TryApplyMode(restoreTo, userInitiated: false))
             {
                 mode = restoreTo;
             }

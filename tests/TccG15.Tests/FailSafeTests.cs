@@ -206,7 +206,7 @@ public sealed class FailSafeTests
     }
 
     [Fact]
-    public void SetEnabledFalseClearsTripState()
+    public void SetEnabledFalsePreservesPendingRestore()
     {
         (FailSafeStateMachine machine, ManualClock clock) = Create();
         machine.Tick(SensorSample.Both(60, 90), ThermalMode.Balanced);
@@ -215,8 +215,36 @@ public sealed class FailSafeTests
         Assert.Equal(FailSafeState.Tripped, machine.State);
 
         machine.SetEnabled(false);
-        Assert.Equal(FailSafeState.Idle, machine.State);
-        Assert.Null(machine.ModeWhenTripped);
+        Assert.Equal(FailSafeState.Tripped, machine.State);
+        Assert.Equal(ThermalMode.Balanced, machine.ModeWhenTripped);
+
+        // 关闭保护不能静默丢掉「恢复原模式」的承诺;温度回落并经过复位延迟后仍应恢复。
+        machine.Tick(SensorSample.Both(60, 60), ThermalMode.GMode);
+        clock.AdvanceSeconds(61);
+        FailSafeDecision reset = machine.Tick(SensorSample.Both(60, 60), ThermalMode.GMode);
+        Assert.True(reset.ShouldRestore);
+        Assert.Equal(ThermalMode.Balanced, reset.ModeToRestore);
+        Assert.Equal(FailSafeState.Idle, reset.State);
+    }
+
+    [Fact]
+    public void ConfigureWhileTrippedPreservesPendingRestore()
+    {
+        (FailSafeStateMachine machine, ManualClock clock) = Create();
+        machine.Tick(SensorSample.Both(60, 90), ThermalMode.Custom);
+        clock.AdvanceSeconds(9);
+        machine.Tick(SensorSample.Both(60, 90), ThermalMode.Custom);
+        Assert.Equal(FailSafeState.Tripped, machine.State);
+
+        machine.Configure(new FailSafeOptions { Enabled = false });
+        Assert.Equal(FailSafeState.Tripped, machine.State);
+        Assert.Equal(ThermalMode.Custom, machine.ModeWhenTripped);
+
+        machine.Tick(SensorSample.Both(60, 60), ThermalMode.GMode);
+        clock.AdvanceSeconds(61);
+        FailSafeDecision reset = machine.Tick(SensorSample.Both(60, 60), ThermalMode.GMode);
+        Assert.True(reset.ShouldRestore);
+        Assert.Equal(ThermalMode.Custom, reset.ModeToRestore);
     }
 
     [Fact]

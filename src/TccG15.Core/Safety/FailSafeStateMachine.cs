@@ -151,11 +151,24 @@ public sealed class FailSafeStateMachine
         lock (_sync)
         {
             _options = options;
-            ResetLocked();
+            // 已经触发时不能丢掉「恢复原模式」的承诺:只重置计时输入,
+            // 保留 _tripped/_modeWhenTripped,让 Tick 在温度回落后仍能恢复。
+            if (_tripped)
+            {
+                _highSince = null;
+                _sensorFailureStreak = 0;
+            }
+            else
+            {
+                ResetLocked();
+            }
         }
     }
 
-    /// <summary>开关失效保护(旧版勾选框)。关闭时清空所有计时与触发状态。</summary>
+    /// <summary>
+    /// 开关失效保护(旧版勾选框)。关闭时清空计时;若正处于 Tripped,
+    /// 保留触发状态与原模式,直到 Tick 完成恢复,不能静默丢掉待恢复模式。
+    /// </summary>
     public void SetEnabled(bool enabled)
     {
         lock (_sync)
@@ -171,7 +184,15 @@ public sealed class FailSafeStateMachine
                 SensorFailureThreshold = _options.SensorFailureThreshold,
                 TripOnSensorFailure = _options.TripOnSensorFailure,
             };
-            ResetLocked();
+            if (_tripped)
+            {
+                _highSince = null;
+                _sensorFailureStreak = 0;
+            }
+            else
+            {
+                ResetLocked();
+            }
         }
     }
 

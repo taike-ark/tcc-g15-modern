@@ -26,6 +26,7 @@ public sealed class NvmlGpu : IGpuTemperatureSource, IDisposable
     private readonly nvmlDeviceGetHandleByIndex_v2 _getHandle;
     private readonly nvmlDeviceGetTemperature _getTemperature;
     private readonly nvmlDeviceGetName _getName;
+    private readonly IntPtr _library;
     private IntPtr _device;
     private bool _disposed;
 
@@ -35,6 +36,7 @@ public sealed class NvmlGpu : IGpuTemperatureSource, IDisposable
         nvmlDeviceGetHandleByIndex_v2 getHandle,
         nvmlDeviceGetTemperature getTemperature,
         nvmlDeviceGetName getName,
+        IntPtr library,
         IntPtr device,
         string? name)
     {
@@ -43,6 +45,7 @@ public sealed class NvmlGpu : IGpuTemperatureSource, IDisposable
         _getHandle = getHandle;
         _getTemperature = getTemperature;
         _getName = getName;
+        _library = library;
         _device = device;
         Name = name;
     }
@@ -58,10 +61,15 @@ public sealed class NvmlGpu : IGpuTemperatureSource, IDisposable
         error = null;
         IntPtr library = IntPtr.Zero;
 
+        // 只接受绝对路径,并使用 System32 + DLL 所在目录的受限搜索标志,
+        // 不给程序目录/当前目录里的同名 nvml.dll 劫持已提权进程的机会。
+        const uint searchFlags = 0x00000800 /* LOAD_LIBRARY_SEARCH_SYSTEM32 */ | 0x00000100 /* LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR */;
         foreach (string candidate in CandidatePaths())
         {
-            if (NativeLibrary.TryLoad(candidate, out library) && library != IntPtr.Zero)
+            IntPtr handle = LoadLibraryExW(candidate, IntPtr.Zero, searchFlags);
+            if (handle != IntPtr.Zero)
             {
+                library = handle;
                 break;
             }
         }
@@ -83,6 +91,7 @@ public sealed class NvmlGpu : IGpuTemperatureSource, IDisposable
             if (init() != NvmlSuccess)
             {
                 error = "nvmlInit_v2 初始化失败。";
+                _ = FreeLibrary(library);
                 return null;
             }
 
@@ -90,16 +99,18 @@ public sealed class NvmlGpu : IGpuTemperatureSource, IDisposable
             {
                 error = "NVML 取不到第 0 号显卡句柄。";
                 _ = shutdown();
+                _ = FreeLibrary(library);
                 return null;
             }
 
             string? name = ReadName(getName, device);
-            return new NvmlGpu(init, shutdown, getHandle, getTemperature, getName, device, name);
+            return new NvmlGpu(init, shutdown, getHandle, getTemperature, getName, library, device, name);
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or InvalidOperationException)
         {
             error = "加载 NVML 失败:" + ex.Message;
             TryShutdownIfInitialized(library);
+            _ = FreeLibrary(library);
             return null;
         }
     }
@@ -148,8 +159,6 @@ public sealed class NvmlGpu : IGpuTemperatureSource, IDisposable
 
     private static IEnumerable<string> CandidatePaths()
     {
-        yield return "nvml.dll";
-
         string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
         string programFilesX86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
         yield return Path.Combine(programFiles, "NVIDIA Corporation", "NVSMI", "nvml.dll");
@@ -205,8 +214,16 @@ public sealed class NvmlGpu : IGpuTemperatureSource, IDisposable
             // 退出路径:NVML 关不掉也不能影响进程退出。
         }
 
+        _ = FreeLibrary(_library);
         _device = IntPtr.Zero;
     }
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr LoadLibraryExW(string lpLibFileName, IntPtr hFile, uint dwFlags);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool FreeLibrary(IntPtr hModule);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int nvmlInit_v2();

@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Linq;
+using System.Text;
 
 namespace TccG15.AppHost;
 
@@ -61,8 +62,43 @@ internal static class Elevation
     private static string JoinArguments(IEnumerable<string> args) =>
         string.Join(' ', args.Select(Quote));
 
-    private static string Quote(string arg) =>
-        arg.Contains(' ') || arg.Contains('"')
-            ? "\"" + arg.Replace("\"", "\\\"", StringComparison.Ordinal) + "\""
-            : arg;
+    /// <summary>
+    /// 按 CommandLineToArgvW 的反向规则转义:引号前的反斜杠数量要加倍,
+    /// 再加一个转义引号;末尾反斜杠也要加倍,否则会吞掉闭合引号。
+    /// </summary>
+    private static string Quote(string arg)
+    {
+        if (arg.Length > 0 && arg.IndexOfAny(new[] { ' ', '\t', '"' }) < 0)
+        {
+            return arg;
+        }
+
+        var builder = new StringBuilder(arg.Length + 2);
+        builder.Append('"');
+        int backslashes = 0;
+        foreach (char c in arg)
+        {
+            if (c == '\\')
+            {
+                backslashes++;
+                continue;
+            }
+
+            if (c == '"')
+            {
+                builder.Append('\\', backslashes * 2 + 1);
+                builder.Append('"');
+                backslashes = 0;
+                continue;
+            }
+
+            builder.Append('\\', backslashes);
+            backslashes = 0;
+            builder.Append(c);
+        }
+
+        builder.Append('\\', backslashes * 2);
+        builder.Append('"');
+        return builder.ToString();
+    }
 }

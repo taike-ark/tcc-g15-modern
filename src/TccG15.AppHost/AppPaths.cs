@@ -51,7 +51,8 @@ internal static class AppPaths
         }
 
         // 全都不行:返回首选路径,后续写失败会被各处的 catch 兜住(至少程序能起来)。
-        UsedFallback = false;
+        // 这同样不是首选目录可用,必须如实标记回退,否则日志会说谎。
+        UsedFallback = true;
         return candidates[0];
     }
 
