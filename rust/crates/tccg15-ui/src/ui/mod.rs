@@ -700,9 +700,10 @@ impl Ui {
         }
         let p = self.theme.palette;
         let width = (message.chars().count() as f32 * 8.0 + 32.0).clamp(160.0, 460.0);
+        // Bottom-right, just above the status bar so it never covers it.
         let rect = r(
             self.width - width - PAD,
-            TITLE_H + 12.0,
+            self.height - STATUS_H - 12.0 - 34.0,
             width,
             34.0,
         );
