@@ -37,7 +37,7 @@ try {
     Copy-Item (Join-Path $package "*") $portable -Force
     $docs = @(
         "01-architecture.md", "02-parity.md", "03-performance.md",
-        "04-visual-system.md", "05-verification.md",
+        "04-visual-system.md", "05-verification.md", "06-diagnostics.md",
         "RELEASE_NOTES-v$version.md"
     )
     foreach ($doc in $docs) {

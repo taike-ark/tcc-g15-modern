@@ -1,6 +1,6 @@
 # TCC-G15 Modern · Rust Edition
 
-> **当前 `main` 分支（v3.0.1）**：零第三方 crate、零运行时依赖、原生 Direct2D 界面。
+> **当前 `main` 分支（v3.1.0）**：零第三方 crate、零运行时依赖、原生 Direct2D 界面。
 > C# / .NET 8 版本保留在 `csharp-main` 分支，作为回退基线与 A/B 对照。
 
 Dell G15 的现代热控工具，用 Rust 全量重写。托盘常驻、1 Hz 采样，通过
@@ -153,7 +153,7 @@ cargo test --workspace        # 单元测试(协议/曲线/历史/失效保护/�
 - 实时 GPU 功耗/占用率尚未接入（NVML 温度通道已通）。
 - 自定义曲线编辑内联在「风扇曲线」页，不再弹独立窗口。
 - 历史仅内存 2 h，尚未落盘 24 h。
-- 安装包与单 exe + ZIP 均已提供（见 `docs/RELEASE_NOTES-v3.0.1.md`）。
+- 安装包与单 exe + ZIP 均已提供（见 `docs/RELEASE_NOTES-v3.1.0.md`）。
 
 ## 许可
 

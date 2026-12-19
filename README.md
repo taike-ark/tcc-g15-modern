@@ -2,13 +2,13 @@
 
 <p align="left"><img src="docs/icon.png" width="88" alt="TCC-G15 Modern"></p>
 
-> **当前 `main` 分支是 Rust v3 版本**（v3.0.1，含审计与界面修复）。零第三方 crate、零 .NET 运行时、原生 Direct2D 界面。
+> **当前 `main` 分支是 Rust v3 版本**（v3.1.0，含审计修复、诊断页与界面修复）。零第三方 crate、零 .NET 运行时、原生 Direct2D 界面。
 > 原 C# / .NET 8 + WPF 版本保留在 [`csharp-main`](https://github.com/taike-ark/tcc-g15-modern/tree/csharp-main) 分支（v1.0.0，含 C# 审计修复）。
 
 Dell G15 的现代热控工具。托盘常驻、1 Hz 采样，通过 ACPI-WMI 读写 CPU/GPU 风扇与热模式；带风扇曲线、失效保护、温度历史、诊断与自绘托盘菜单。
 
 [![windows-build](https://github.com/taike-ark/tcc-g15-modern/actions/workflows/windows-build.yml/badge.svg)](https://github.com/taike-ark/tcc-g15-modern/actions/workflows/windows-build.yml)
-![version](https://img.shields.io/badge/version-3.0.1-4C8DFF)
+![version](https://img.shields.io/badge/version-3.1.0-4C8DFF)
 ![platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-2F81F7)
 ![license](https://img.shields.io/badge/license-GPL--3.0-3FB950)
 
@@ -43,7 +43,7 @@ Dell G15 的现代热控工具。托盘常驻、1 Hz 采样，通过 ACPI-WMI �
 - [性能记录](rust/docs/03-performance.md)
 - [验证记录](rust/docs/05-verification.md)
 - [只读诊断页](rust/docs/06-diagnostics.md)
-- [v3.0.1 发布说明](rust/docs/RELEASE_NOTES-v3.0.1.md)
+- [v3.1.0 发布说明](rust/docs/RELEASE_NOTES-v3.1.0.md)
 - [项目交接总结（含全部编号文档摘要）](docs/24-项目交接总结.md)
 
 ## 构建与运行

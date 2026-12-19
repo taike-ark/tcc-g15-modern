@@ -1,6 +1,6 @@
 ; TCC-G15 Modern Rust 安装脚本(Inno Setup 7,兼容 6.3+)
 ; 用法:先运行 rust\package.ps1(它会准备 dist\package 并调用 ISCC),或手工:
-;   ISCC.exe /DMyAppVersion=3.0.1 tcc-g15-modern-rust.iss
+;   ISCC.exe /DMyAppVersion=3.1.0 tcc-g15-modern-rust.iss
 ;
 ; 关键约束:
 ;  - 全新 AppId,按用户安装到 %LOCALAPPDATA%\Programs,不写 Program Files,
@@ -12,7 +12,7 @@
 ;
 #define MyAppName "TCC-G15 Modern Rust"
 #ifndef MyAppVersion
-  #define MyAppVersion "3.0.1"
+  #define MyAppVersion "3.1.0"
 #endif
 #define MyAppPublisher "TCC-G15 Modern"
 #define MyAppURL "https://github.com/taike-ark/tcc-g15-modern"
