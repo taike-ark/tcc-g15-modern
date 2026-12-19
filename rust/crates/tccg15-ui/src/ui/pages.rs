@@ -1088,7 +1088,9 @@ impl Ui {
         y_right += h + GAP;
 
         out.pop_clip();
-        self.scroll_max = (y_left.max(y_right) - rect.bottom).max(0.0);
+        // Content height must NOT include the current scroll offset: deriving the limit from y_left/y_right (which start at `top = rect.top - scroll`) made scroll_max shrink as you scrolled; scrolling past the bottom then bounced back and forth (jitter).
+        self.scroll_max = (y_left.max(y_right) - top - rect.height()).max(0.0);
+        if self.scroll > self.scroll_max { self.scroll = self.scroll_max; }
     }
 
     // ------------------------------------------------------------------
@@ -1493,6 +1495,162 @@ impl Ui {
         }
         y = cc.bottom + 12.0;
 
+        // ---- baseline + trend ------------------------------------------
+        let base_h = 224.0;
+        let bc = r(rect.left, y, full_w, base_h);
+        self.card(out, bc);
+        self.card_title(out, bc, "基线与诊断趋势");
+        let base_label = if report.baseline.is_some() { "更新基线" } else { "设为基线" };
+        let bbtn = r(bc.right - 18.0 - 86.0, bc.top + 11.0, 86.0, 26.0);
+        self.button(out, bbtn, base_label, false, Action::SetDiagBaseline);
+        let left_w = (bc.width() - 36.0) * 0.56;
+        let lx = bc.left + 18.0;
+        let rx = lx + left_w + 18.0;
+        let right_w = bc.right - 18.0 - rx;
+        match &report.baseline {
+            None => {
+                out.text_left("尚未建立基线", lx, bc.top + 48.0, left_w, 20.0, 11.5, W_SEMI, p.text_secondary);
+                out.text_left(
+                    "诊断页首次积累 ≥30 个样本后会自动建立基线；也可以点右上角「设为基线」立即固定当前窗口的均值/峰值。",
+                    lx,
+                    bc.top + 72.0,
+                    left_w,
+                    40.0,
+                    10.0,
+                    W_BODY,
+                    p.text_tertiary,
+                );
+                out.text_left(
+                    "基线文件和趋势记录保存在数据目录的 diagnostics-baseline.json。",
+                    lx,
+                    bc.top + 116.0,
+                    left_w,
+                    18.0,
+                    9.5,
+                    W_BODY,
+                    p.text_tertiary,
+                );
+            }
+            Some(cmp) => {
+                let line = format!(
+                    "基线建立于 {} · {} · 窗口 {} 分钟 · 采样 {} ms",
+                    cmp.created_at,
+                    cmp.mode.display_name(),
+                    cmp.window_ms / 60_000,
+                    cmp.sample_period_ms
+                );
+                out.text_left(&clip_text(&line, 62), lx, bc.top + 44.0, left_w, 18.0, 9.5, W_BODY, p.text_secondary);
+                let ctx_line = if cmp.comparable {
+                    "上下文一致，可直接比较".to_string()
+                } else {
+                    format!("上下文不一致（{}），仅供参考", cmp.mismatch)
+                };
+                out.text_left(
+                    &clip_text(&ctx_line, 46),
+                    lx,
+                    bc.top + 62.0,
+                    left_w,
+                    18.0,
+                    9.5,
+                    W_BODY,
+                    if cmp.comparable { p.text_tertiary } else { p.warn },
+                );
+                let rows = [
+                    ("CPU 均温", cmp.metrics.cpu_avg.map(|v| format!("{v}℃")), report.metrics.cpu_avg.map(|v| format!("{v}℃")), cmp.cpu_avg_pct),
+                    ("GPU 均温", cmp.metrics.gpu_avg.map(|v| format!("{v}℃")), report.metrics.gpu_avg.map(|v| format!("{v}℃")), cmp.gpu_avg_pct),
+                    ("CPU 峰值", cmp.metrics.cpu_peak.map(|v| format!("{v}℃")), report.metrics.cpu_max.map(|v| format!("{v}℃")), cmp.cpu_peak_pct),
+                    ("GPU 峰值", cmp.metrics.gpu_peak.map(|v| format!("{v}℃")), report.metrics.gpu_max.map(|v| format!("{v}℃")), cmp.gpu_peak_pct),
+                    ("CPU 均转速", cmp.metrics.cpu_rpm_avg.map(|v| format!("{v} RPM")), report.metrics.cpu_rpm_avg.map(|v| format!("{v} RPM")), cmp.cpu_rpm_pct),
+                    ("GPU 均转速", cmp.metrics.gpu_rpm_avg.map(|v| format!("{v} RPM")), report.metrics.gpu_rpm_avg.map(|v| format!("{v} RPM")), cmp.gpu_rpm_pct),
+                ];
+                let cell_w = left_w / 2.0;
+                for (i, (label, base_v, cur_v, d)) in rows.iter().enumerate() {
+                    let col = i % 2;
+                    let row = i / 2;
+                    let cx = lx + col as f32 * cell_w;
+                    let cy = bc.top + 88.0 + row as f32 * 38.0;
+                    out.text_left(label, cx, cy, cell_w - 8.0, 18.0, 9.5, W_BODY, p.text_tertiary);
+                    let val_txt = format!(
+                        "{} → {}",
+                        base_v.clone().unwrap_or_else(|| "N/A".into()),
+                        cur_v.clone().unwrap_or_else(|| "N/A".into())
+                    );
+                    out.text_left(&clip_text(&val_txt, 22), cx, cy + 15.0, cell_w - 58.0, 18.0, 10.0, W_BODY, p.text_secondary);
+                    let (dtxt, dcol) = match d {
+                        Some(v) => (
+                            format!("{v:+.1}%"),
+                            if v.abs() >= 10.0 { p.warn } else { p.text_secondary },
+                        ),
+                        None => ("N/A".to_string(), p.text_tertiary),
+                    };
+                    out.text_right(&dtxt, cx + cell_w - 56.0, cy + 15.0, 52.0, 18.0, 10.0, W_MEDIUM, dcol);
+                }
+            }
+        }
+        out.line(rx - 10.0, bc.top + 44.0, rx - 10.0, bc.bottom - 14.0, 1.0, p.divider);
+        out.text_left(
+            &format!("诊断趋势（最近 {} 条）", report.trend.len()),
+            rx,
+            bc.top + 44.0,
+            right_w,
+            18.0,
+            10.0,
+            W_SEMI,
+            p.text_secondary,
+        );
+        if report.trend.is_empty() {
+            out.text_left(
+                "暂无记录：点「重新运行诊断」会追加一条带时间戳的趋势记录。",
+                rx,
+                bc.top + 70.0,
+                right_w,
+                34.0,
+                9.5,
+                W_BODY,
+                p.text_tertiary,
+            );
+        } else {
+            let total = report.trend.len();
+            let show = total.min(5);
+            let opt_i = |v: Option<i32>| v.map(|x| x.to_string()).unwrap_or_else(|| "–".into());
+            let opt_u = |v: Option<u32>| v.map(|x| x.to_string()).unwrap_or_else(|| "–".into());
+            for i in 0..show {
+                let pt = &report.trend[total - show + i];
+                let ty = bc.top + 68.0 + i as f32 * 26.0;
+                let vc = match pt.verdict {
+                    DiagVerdict::Ok => p.ok,
+                    DiagVerdict::Warning => p.warn,
+                    DiagVerdict::Critical => p.danger,
+                };
+                let when = pt.at.get(5..16).unwrap_or(&pt.at);
+                out.text_left(when, rx, ty, 72.0, 18.0, 9.0, W_BODY, p.text_tertiary);
+                out.text_left(pt.verdict.label(), rx + 74.0, ty, 30.0, 18.0, 9.0, W_SEMI, vc);
+                let rtxt = format!(
+                    "CPU {}/{}℃ · GPU {}/{}℃ · {}/{} RPM",
+                    opt_i(pt.cpu_avg),
+                    opt_i(pt.cpu_peak),
+                    opt_i(pt.gpu_avg),
+                    opt_i(pt.gpu_peak),
+                    opt_u(pt.cpu_rpm_avg),
+                    opt_u(pt.gpu_rpm_avg)
+                );
+                out.text_left(&clip_text(&rtxt, 42), rx + 108.0, ty, right_w - 108.0, 18.0, 9.0, W_BODY, p.text_secondary);
+            }
+            if total > show {
+                out.text_left(
+                    &format!("仅显示最近 {} 条 · 较早 {} 条见基线文件与导出报告", show, total - show),
+                    rx,
+                    bc.bottom - 28.0,
+                    right_w,
+                    18.0,
+                    9.0,
+                    W_BODY,
+                    p.text_tertiary,
+                );
+            }
+        }
+        y = bc.bottom + 12.0;
+
         // ---- events + context ------------------------------------------
         let col_w = (full_w - GAP) * 0.5;
         let side_h = 272.0;
@@ -1582,7 +1740,7 @@ impl Ui {
             ("风扇拓扑", fan_summary),
             ("采样", format!("配置 {} ms · 中位 {} ms · {} 样本", report.sample_period_ms, if report.metrics.median_interval_ms > 0 { report.metrics.median_interval_ms.to_string() } else { "—".into() }, report.metrics.sample_count)),
             ("电源 / 环温", "N/A（未采集）".to_string()),
-            ("基线", "尚未建立".to_string()),
+            ("基线", match &report.baseline { Some(cmp) => format!("已建立（{}）", cmp.created_at), None => "尚未建立".to_string() }),
         ];
         for (i, (label, value)) in ctx_rows.iter().enumerate() {
             let ry = ctx.top + 46.0 + i as f32 * 20.0;
@@ -1604,7 +1762,9 @@ impl Ui {
         y = foot.bottom;
 
         out.pop_clip();
-        self.scroll_max = (y - rect.bottom).max(0.0);
+        // Same fix as the settings page: the limit is content height minus the viewport, independent of the current scroll.
+        self.scroll_max = (y - top - rect.height()).max(0.0);
+        if self.scroll > self.scroll_max { self.scroll = self.scroll_max; }
     }
 }
 

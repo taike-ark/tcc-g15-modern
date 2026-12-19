@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use tccg15_core::diagnostics::{build_report, DiagInput};
+use tccg15_core::diagnostics::{build_report, DiagBaseline, DiagInput, DiagTrendPoint};
 use tccg15_core::history::HistorySample;
 use tccg15_core::model::{
     AwccDeviceStats, ChannelHealth, FailSafeState, FanDescriptor, FanRole, FanRoleSource,
@@ -112,28 +112,50 @@ fn build_ui(page: Page, theme_pref: ThemePreference, settings: &AppSettings) -> 
     ui.curve_role = FanRole::Cpu;
     ui.curve_enabled = true;
     // Demo diagnostics report so `--shot-page diagnostics` renders the real page.
-    let report = build_report(&DiagInput {
-        generated_at: "2026-12-19 15:00:00.000",
-        app_version: env!("CARGO_PKG_VERSION"),
-        eval_ms: 2,
-        device_name: &ui.diag.device_name,
-        bios: &ui.diag.bios,
-        backend: &ui.diag.backend,
-        gpu_source: ui.diag.gpu_source.as_deref(),
-        admin: ui.diag.admin,
-        simulated: ui.diag.simulated,
-        safe_mode: ui.diag.safe_mode,
-        hidden: false,
-        sample_period_ms: ui.settings.sample_period_ms.max(1) as u64,
-        stalled: ui.diag.stalled,
-        channel_error: ui.diag.channel_error.as_deref(),
-        stats: &ui.diag.stats,
-        fans: &ui.diag.fans,
-        settings: &ui.settings,
-        snapshot: ui.snapshot,
-        samples: &ui.history,
-        window: ui.diag_window,
-    });
+    // A demo baseline + two trend points are attached so the screenshot shows
+    // the populated baseline card; everything here is synthetic.
+    let report = {
+        let input = DiagInput {
+            generated_at: "2026-12-19 15:00:00.000",
+            app_version: env!("CARGO_PKG_VERSION"),
+            eval_ms: 2,
+            device_name: &ui.diag.device_name,
+            bios: &ui.diag.bios,
+            backend: &ui.diag.backend,
+            gpu_source: ui.diag.gpu_source.as_deref(),
+            admin: ui.diag.admin,
+            simulated: ui.diag.simulated,
+            safe_mode: ui.diag.safe_mode,
+            hidden: false,
+            sample_period_ms: ui.settings.sample_period_ms.max(1) as u64,
+            stalled: ui.diag.stalled,
+            channel_error: ui.diag.channel_error.as_deref(),
+            stats: &ui.diag.stats,
+            fans: &ui.diag.fans,
+            settings: &ui.settings,
+            snapshot: ui.snapshot,
+            samples: &ui.history,
+            window: ui.diag_window,
+            baseline: None,
+        };
+        let plain = build_report(&input);
+        let mut baseline = DiagBaseline::from_report(&plain, "2026-12-19 14:30:00.000");
+        baseline.trend.push(DiagTrendPoint {
+            at: "2026-12-19 14:35:00.000".to_string(),
+            verdict: plain.verdict,
+            cpu_avg: plain.metrics.cpu_avg.map(|v| v - 3),
+            gpu_avg: plain.metrics.gpu_avg.map(|v| v - 2),
+            cpu_peak: plain.metrics.cpu_max.map(|v| v - 3),
+            gpu_peak: plain.metrics.gpu_max.map(|v| v - 2),
+            cpu_rpm_avg: plain.metrics.cpu_rpm_avg.map(|v| v.saturating_sub(120)),
+            gpu_rpm_avg: plain.metrics.gpu_rpm_avg.map(|v| v.saturating_sub(90)),
+        });
+        baseline.record_trend_point(&plain);
+        build_report(&DiagInput {
+            baseline: Some(&baseline),
+            ..input
+        })
+    };
     ui.diag_report = Some(report);
     ui
 }

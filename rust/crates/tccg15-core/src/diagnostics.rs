@@ -8,7 +8,7 @@
 
 use crate::curve::CurveEvaluator;
 use crate::history::HistorySample;
-use crate::json::JsonWriter;
+use crate::json::{parse as parse_json, Json, JsonWriter};
 use crate::model::{
     AwccDeviceStats, ChannelHealth, FailSafeState, FanDescriptor, FanRole, ThermalSnapshot,
 };
@@ -27,6 +27,14 @@ pub const GPU_DANGER_C: i32 = 85;
 pub const CURVE_TOLERANCE_PCT: f32 = 5.0;
 /// Cap event lists so a pathological window cannot bloat the report.
 pub const MAX_EVENTS: usize = 200;
+/// Baseline file lives next to settings.json in the app data directory.
+pub const BASELINE_FILE_NAME: &str = "diagnostics-baseline.json";
+pub const BASELINE_SCHEMA_VERSION: &str = "1.0";
+/// A baseline is only created once this many samples are in the window, so a
+/// freshly started app does not freeze a 1-sample "baseline" forever.
+pub const BASELINE_MIN_SAMPLES: usize = 30;
+/// Keep the newest N trend records in the baseline file.
+pub const TREND_LIMIT: usize = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiagWindow {
@@ -225,6 +233,9 @@ pub struct DiagInput<'a> {
     pub snapshot: ThermalSnapshot,
     pub samples: &'a [HistorySample],
     pub window: DiagWindow,
+    /// Optional stored baseline; when present the report carries a comparison
+    /// and a copy of its trend history.
+    pub baseline: Option<&'a DiagBaseline>,
 }
 
 #[derive(Clone, Debug)]
@@ -259,6 +270,10 @@ pub struct DiagReport {
     pub snapshot: ThermalSnapshot,
     pub telemetry: Vec<HistorySample>,
     pub limitations: Vec<String>,
+    /// Comparison with the stored baseline, when one exists.
+    pub baseline: Option<BaselineComparison>,
+    /// Recent diagnostic records from the stored baseline file.
+    pub trend: Vec<DiagTrendPoint>,
 }
 
 impl DiagReport {
@@ -381,9 +396,15 @@ pub fn build_report(input: &DiagInput<'_>) -> DiagReport {
     limitations.push(
         "只读保证：本页只用快照与历史缓冲离线计算，不调用 WMI、不写模式/占空比/配置；当前控制策略继续生效。读/写/失败为进程累计计数。".to_string(),
     );
-    limitations.push("基线：尚未建立历史基线，不显示趋势偏差。".to_string());
+    match input.baseline {
+        None => limitations.push("基线：尚未建立历史基线，不显示趋势偏差。".to_string()),
+        Some(b) => limitations.push(format!(
+            "基线：建立于 {}；温度/转速偏差会随负载、环境温度与功耗变化，仅在相同上下文（机型/BIOS/模式/窗口/采样周期）下可直接比较。趋势保留最近 {} 条记录。",
+            b.created_at, TREND_LIMIT
+        )),
+    }
 
-    DiagReport {
+    let mut report = DiagReport {
         generated_at: input.generated_at.to_string(),
         app_version: input.app_version.to_string(),
         eval_ms: input.eval_ms,
@@ -414,6 +435,439 @@ pub fn build_report(input: &DiagInput<'_>) -> DiagReport {
         snapshot: input.snapshot,
         telemetry: input.samples.to_vec(),
         limitations,
+        baseline: None,
+        trend: Vec::new(),
+    };
+    if let Some(baseline) = input.baseline {
+        report.baseline = Some(compare_with_baseline(&report, baseline));
+        report.trend = baseline.trend.clone();
+    }
+    report
+}
+
+// ---------------------------------------------------------------------------
+// Baseline and trend
+// ---------------------------------------------------------------------------
+
+/// Metrics a baseline freezes. Ints only, so the file stays trivially
+/// parseable and human-readable.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BaselineMetrics {
+    pub cpu_avg: Option<i32>,
+    pub gpu_avg: Option<i32>,
+    pub cpu_peak: Option<i32>,
+    pub gpu_peak: Option<i32>,
+    pub cpu_rpm_avg: Option<u32>,
+    pub gpu_rpm_avg: Option<u32>,
+    pub sample_count: usize,
+}
+
+impl BaselineMetrics {
+    pub fn from_report(report: &DiagReport) -> Self {
+        Self {
+            cpu_avg: report.metrics.cpu_avg,
+            gpu_avg: report.metrics.gpu_avg,
+            cpu_peak: report.metrics.cpu_max,
+            gpu_peak: report.metrics.gpu_max,
+            cpu_rpm_avg: report.metrics.cpu_rpm_avg,
+            gpu_rpm_avg: report.metrics.gpu_rpm_avg,
+            sample_count: report.metrics.sample_count,
+        }
+    }
+}
+
+/// One row of the "diagnostic history" trend.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiagTrendPoint {
+    pub at: String,
+    pub verdict: DiagVerdict,
+    pub cpu_avg: Option<i32>,
+    pub gpu_avg: Option<i32>,
+    pub cpu_peak: Option<i32>,
+    pub gpu_peak: Option<i32>,
+    pub cpu_rpm_avg: Option<u32>,
+    pub gpu_rpm_avg: Option<u32>,
+}
+
+impl DiagTrendPoint {
+    pub fn from_report(report: &DiagReport) -> Self {
+        Self {
+            at: report.generated_at.clone(),
+            verdict: report.verdict,
+            cpu_avg: report.metrics.cpu_avg,
+            gpu_avg: report.metrics.gpu_avg,
+            cpu_peak: report.metrics.cpu_max,
+            gpu_peak: report.metrics.gpu_max,
+            cpu_rpm_avg: report.metrics.cpu_rpm_avg,
+            gpu_rpm_avg: report.metrics.gpu_rpm_avg,
+        }
+    }
+
+    fn same_metrics(&self, other: &DiagTrendPoint) -> bool {
+        self.verdict == other.verdict
+            && self.cpu_avg == other.cpu_avg
+            && self.gpu_avg == other.gpu_avg
+            && self.cpu_peak == other.cpu_peak
+            && self.gpu_peak == other.gpu_peak
+            && self.cpu_rpm_avg == other.cpu_rpm_avg
+            && self.gpu_rpm_avg == other.gpu_rpm_avg
+    }
+}
+
+/// Stored reference measurement. One baseline per installation; the trend list
+/// lives in the same file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiagBaseline {
+    pub created_at: String,
+    pub device_name: String,
+    pub bios: String,
+    pub mode: ThermalMode,
+    pub curve_source: String,
+    pub window_ms: u64,
+    pub sample_period_ms: u64,
+    pub verdict: DiagVerdict,
+    pub metrics: BaselineMetrics,
+    pub trend: Vec<DiagTrendPoint>,
+}
+
+impl DiagBaseline {
+    /// Freeze the current report as a baseline. The trend starts empty; the
+    /// caller records the first point with `record_trend_point`.
+    pub fn from_report(report: &DiagReport, created_at: &str) -> Self {
+        Self {
+            created_at: created_at.to_string(),
+            device_name: report.device_name.clone(),
+            bios: report.bios.clone(),
+            mode: report.mode,
+            curve_source: report.curve_source.clone(),
+            window_ms: report.window.window_ms(),
+            sample_period_ms: report.sample_period_ms,
+            verdict: report.verdict,
+            metrics: BaselineMetrics::from_report(report),
+            trend: Vec::new(),
+        }
+    }
+
+    /// Append a trend record. An identical measurement right after the last
+    /// one only refreshes its timestamp instead of filling the list with
+    /// duplicates; the list is capped at `TREND_LIMIT`.
+    pub fn record_trend_point(&mut self, report: &DiagReport) {
+        let point = DiagTrendPoint::from_report(report);
+        if let Some(last) = self.trend.last_mut() {
+            if last.same_metrics(&point) {
+                *last = point;
+                return;
+            }
+        }
+        self.trend.push(point);
+        if self.trend.len() > TREND_LIMIT {
+            let skip = self.trend.len() - TREND_LIMIT;
+            self.trend.drain(0..skip);
+        }
+    }
+
+    pub fn to_json(&self) -> String {
+        let mut w = JsonWriter::new();
+        w.begin_object();
+        w.key("schema_version");
+        w.string(BASELINE_SCHEMA_VERSION);
+        w.key("created_at");
+        w.string(&self.created_at);
+        w.key("device");
+        w.begin_object();
+        w.key("model");
+        w.string(&self.device_name);
+        w.key("bios");
+        w.string(&self.bios);
+        w.end_object();
+        w.key("mode");
+        w.string(self.mode.name());
+        w.key("mode_label");
+        w.string(self.mode.display_name());
+        w.key("curve_source");
+        w.string(&self.curve_source);
+        w.key("window_ms");
+        w.int(self.window_ms as i64);
+        w.key("sample_period_ms");
+        w.int(self.sample_period_ms as i64);
+        w.key("verdict");
+        w.string(self.verdict.code());
+        let m = &self.metrics;
+        w.key("metrics");
+        w.begin_object();
+        w.key("cpu_avg");
+        w.opt_int(m.cpu_avg.map(|v| v as i64));
+        w.key("gpu_avg");
+        w.opt_int(m.gpu_avg.map(|v| v as i64));
+        w.key("cpu_peak");
+        w.opt_int(m.cpu_peak.map(|v| v as i64));
+        w.key("gpu_peak");
+        w.opt_int(m.gpu_peak.map(|v| v as i64));
+        w.key("cpu_rpm_avg");
+        w.opt_int(m.cpu_rpm_avg.map(|v| v as i64));
+        w.key("gpu_rpm_avg");
+        w.opt_int(m.gpu_rpm_avg.map(|v| v as i64));
+        w.key("sample_count");
+        w.int(m.sample_count as i64);
+        w.end_object();
+        w.key("trend");
+        w.begin_array();
+        for p in &self.trend {
+            w.begin_object();
+            w.key("at");
+            w.string(&p.at);
+            w.key("verdict");
+            w.string(p.verdict.code());
+            w.key("cpu_avg");
+            w.opt_int(p.cpu_avg.map(|v| v as i64));
+            w.key("gpu_avg");
+            w.opt_int(p.gpu_avg.map(|v| v as i64));
+            w.key("cpu_peak");
+            w.opt_int(p.cpu_peak.map(|v| v as i64));
+            w.key("gpu_peak");
+            w.opt_int(p.gpu_peak.map(|v| v as i64));
+            w.key("cpu_rpm_avg");
+            w.opt_int(p.cpu_rpm_avg.map(|v| v as i64));
+            w.key("gpu_rpm_avg");
+            w.opt_int(p.gpu_rpm_avg.map(|v| v as i64));
+            w.end_object();
+        }
+        w.end_array();
+        w.end_object();
+        w.finish()
+    }
+
+    pub fn from_json(text: &str) -> Result<Self, String> {
+        let root = parse_json(text)?;
+        let version = root
+            .get("schema_version")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if version != BASELINE_SCHEMA_VERSION {
+            return Err(format!("不支持的基线文件版本: {version}"));
+        }
+        let created_at = str_field(&root, "created_at")?.to_string();
+        let device = root.get("device").ok_or("基线缺少 device")?;
+        let device_name = device
+            .get("model")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let bios = device
+            .get("bios")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let mode_name = root
+            .get("mode")
+            .and_then(|v| v.as_str())
+            .ok_or("基线缺少 mode")?;
+        let mode = ThermalMode::parse_name(mode_name)
+            .ok_or_else(|| format!("基线包含未知模式: {mode_name}"))?;
+        let verdict = DiagVerdict::from_code(
+            root.get("verdict").and_then(|v| v.as_str()).unwrap_or(""),
+        )
+        .ok_or("基线包含未知 verdict")?;
+        let curve_source = root
+            .get("curve_source")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let window_ms = root
+            .get("window_ms")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0)
+            .max(0) as u64;
+        let sample_period_ms = root
+            .get("sample_period_ms")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0)
+            .max(0) as u64;
+        let m = root.get("metrics").ok_or("基线缺少 metrics")?;
+        let metrics = BaselineMetrics {
+            cpu_avg: opt_i32(m.get("cpu_avg")),
+            gpu_avg: opt_i32(m.get("gpu_avg")),
+            cpu_peak: opt_i32(m.get("cpu_peak")),
+            gpu_peak: opt_i32(m.get("gpu_peak")),
+            cpu_rpm_avg: opt_u32(m.get("cpu_rpm_avg")),
+            gpu_rpm_avg: opt_u32(m.get("gpu_rpm_avg")),
+            sample_count: m
+                .get("sample_count")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0)
+                .max(0) as usize,
+        };
+        let mut trend = Vec::new();
+        if let Some(arr) = root.get("trend").and_then(|v| v.as_arr()) {
+            for item in arr {
+                let verdict = match DiagVerdict::from_code(
+                    item.get("verdict").and_then(|v| v.as_str()).unwrap_or(""),
+                ) {
+                    Some(v) => v,
+                    None => continue,
+                };
+                trend.push(DiagTrendPoint {
+                    at: item
+                        .get("at")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    verdict,
+                    cpu_avg: opt_i32(item.get("cpu_avg")),
+                    gpu_avg: opt_i32(item.get("gpu_avg")),
+                    cpu_peak: opt_i32(item.get("cpu_peak")),
+                    gpu_peak: opt_i32(item.get("gpu_peak")),
+                    cpu_rpm_avg: opt_u32(item.get("cpu_rpm_avg")),
+                    gpu_rpm_avg: opt_u32(item.get("gpu_rpm_avg")),
+                });
+            }
+        }
+        Ok(Self {
+            created_at,
+            device_name,
+            bios,
+            mode,
+            curve_source,
+            window_ms,
+            sample_period_ms,
+            verdict,
+            metrics,
+            trend,
+        })
+    }
+}
+
+fn str_field<'a>(root: &'a Json, key: &str) -> Result<&'a str, String> {
+    root.get(key)
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| format!("缺少字符串字段 {key}"))
+}
+
+fn opt_i32(v: Option<&Json>) -> Option<i32> {
+    v.and_then(|j| j.as_i64()).map(|n| n as i32)
+}
+
+fn opt_u32(v: Option<&Json>) -> Option<u32> {
+    v.and_then(|j| j.as_i64()).map(|n| n.clamp(0, u32::MAX as i64) as u32)
+}
+
+impl DiagVerdict {
+    pub fn from_code(code: &str) -> Option<Self> {
+        match code {
+            "ok" => Some(DiagVerdict::Ok),
+            "warning" => Some(DiagVerdict::Warning),
+            "critical" => Some(DiagVerdict::Critical),
+            _ => None,
+        }
+    }
+}
+
+/// Baseline values next to the current ones, with percentage deviations.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BaselineComparison {
+    pub created_at: String,
+    pub device_name: String,
+    pub bios: String,
+    pub mode: ThermalMode,
+    pub curve_source: String,
+    pub window_ms: u64,
+    pub sample_period_ms: u64,
+    /// False when device / BIOS / mode / window / sample period differ from
+    /// the baseline; deviations are still shown but only for reference.
+    pub comparable: bool,
+    pub mismatch: String,
+    pub metrics: BaselineMetrics,
+    pub cpu_avg_pct: Option<f32>,
+    pub gpu_avg_pct: Option<f32>,
+    pub cpu_peak_pct: Option<f32>,
+    pub gpu_peak_pct: Option<f32>,
+    pub cpu_rpm_pct: Option<f32>,
+    pub gpu_rpm_pct: Option<f32>,
+    pub summary: String,
+}
+
+fn pct_i32(current: Option<i32>, base: Option<i32>) -> Option<f32> {
+    match (current, base) {
+        (Some(c), Some(b)) if b != 0 => Some((c as f32 - b as f32) / b as f32 * 100.0),
+        _ => None,
+    }
+}
+
+fn pct_u32(current: Option<u32>, base: Option<u32>) -> Option<f32> {
+    match (current, base) {
+        (Some(c), Some(b)) if b != 0 => Some((c as f32 - b as f32) / b as f32 * 100.0),
+        _ => None,
+    }
+}
+
+/// Compare the current report against a stored baseline. Pure function.
+pub fn compare_with_baseline(report: &DiagReport, baseline: &DiagBaseline) -> BaselineComparison {
+    let mut mismatch: Vec<&'static str> = Vec::new();
+    if baseline.device_name != report.device_name {
+        mismatch.push("机型不同");
+    }
+    if baseline.bios != report.bios {
+        mismatch.push("BIOS 不同");
+    }
+    if baseline.mode != report.mode {
+        mismatch.push("模式不同");
+    }
+    if baseline.window_ms != report.window.window_ms() {
+        mismatch.push("窗口不同");
+    }
+    if baseline.sample_period_ms != report.sample_period_ms {
+        mismatch.push("采样周期不同");
+    }
+    let comparable = mismatch.is_empty();
+    let m = &baseline.metrics;
+    let cpu_avg_pct = pct_i32(report.metrics.cpu_avg, m.cpu_avg);
+    let gpu_avg_pct = pct_i32(report.metrics.gpu_avg, m.gpu_avg);
+    let cpu_peak_pct = pct_i32(report.metrics.cpu_max, m.cpu_peak);
+    let gpu_peak_pct = pct_i32(report.metrics.gpu_max, m.gpu_peak);
+    let cpu_rpm_pct = pct_u32(report.metrics.cpu_rpm_avg, m.cpu_rpm_avg);
+    let gpu_rpm_pct = pct_u32(report.metrics.gpu_rpm_avg, m.gpu_rpm_avg);
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(v) = cpu_avg_pct {
+        parts.push(format!("CPU 均温 {v:+.1}%"));
+    }
+    if let Some(v) = gpu_avg_pct {
+        parts.push(format!("GPU 均温 {v:+.1}%"));
+    }
+    if let Some(v) = cpu_peak_pct {
+        parts.push(format!("CPU 峰值 {v:+.1}%"));
+    }
+    if let Some(v) = gpu_peak_pct {
+        parts.push(format!("GPU 峰值 {v:+.1}%"));
+    }
+    if let Some(v) = cpu_rpm_pct {
+        parts.push(format!("CPU 均转速 {v:+.1}%"));
+    }
+    if let Some(v) = gpu_rpm_pct {
+        parts.push(format!("GPU 均转速 {v:+.1}%"));
+    }
+    let summary = if parts.is_empty() {
+        "基线缺少可对比的指标".to_string()
+    } else {
+        parts.join(" · ")
+    };
+    BaselineComparison {
+        created_at: baseline.created_at.clone(),
+        device_name: baseline.device_name.clone(),
+        bios: baseline.bios.clone(),
+        mode: baseline.mode,
+        curve_source: baseline.curve_source.clone(),
+        window_ms: baseline.window_ms,
+        sample_period_ms: baseline.sample_period_ms,
+        comparable,
+        mismatch: mismatch.join("；"),
+        metrics: baseline.metrics.clone(),
+        cpu_avg_pct,
+        gpu_avg_pct,
+        cpu_peak_pct,
+        gpu_peak_pct,
+        cpu_rpm_pct,
+        gpu_rpm_pct,
+        summary,
     }
 }
 
@@ -1352,7 +1806,92 @@ impl DiagReport {
         w.end_array();
 
         w.key("baseline");
-        w.null();
+        match &self.baseline {
+            None => w.null(),
+            Some(b) => {
+                w.begin_object();
+                w.key("created_at");
+                w.string(&b.created_at);
+                w.key("device_model");
+                w.string(&b.device_name);
+                w.key("bios");
+                w.string(&b.bios);
+                w.key("mode");
+                w.string(b.mode.name());
+                w.key("mode_label");
+                w.string(b.mode.display_name());
+                w.key("curve_source");
+                w.string(&b.curve_source);
+                w.key("window_ms");
+                w.int(b.window_ms as i64);
+                w.key("sample_period_ms");
+                w.int(b.sample_period_ms as i64);
+                w.key("comparable");
+                w.bool(b.comparable);
+                w.key("mismatch");
+                w.string(&b.mismatch);
+                let bm = &b.metrics;
+                w.key("metrics");
+                w.begin_object();
+                w.key("cpu_avg");
+                w.opt_int(bm.cpu_avg.map(|v| v as i64));
+                w.key("gpu_avg");
+                w.opt_int(bm.gpu_avg.map(|v| v as i64));
+                w.key("cpu_peak");
+                w.opt_int(bm.cpu_peak.map(|v| v as i64));
+                w.key("gpu_peak");
+                w.opt_int(bm.gpu_peak.map(|v| v as i64));
+                w.key("cpu_rpm_avg");
+                w.opt_int(bm.cpu_rpm_avg.map(|v| v as i64));
+                w.key("gpu_rpm_avg");
+                w.opt_int(bm.gpu_rpm_avg.map(|v| v as i64));
+                w.key("sample_count");
+                w.int(bm.sample_count as i64);
+                w.end_object();
+                w.key("deviation_pct");
+                w.begin_object();
+                w.key("cpu_avg");
+                w.opt_float(b.cpu_avg_pct.map(|v| v as f64));
+                w.key("gpu_avg");
+                w.opt_float(b.gpu_avg_pct.map(|v| v as f64));
+                w.key("cpu_peak");
+                w.opt_float(b.cpu_peak_pct.map(|v| v as f64));
+                w.key("gpu_peak");
+                w.opt_float(b.gpu_peak_pct.map(|v| v as f64));
+                w.key("cpu_rpm_avg");
+                w.opt_float(b.cpu_rpm_pct.map(|v| v as f64));
+                w.key("gpu_rpm_avg");
+                w.opt_float(b.gpu_rpm_pct.map(|v| v as f64));
+                w.end_object();
+                w.key("summary");
+                w.string(&b.summary);
+                w.end_object();
+            }
+        }
+
+        w.key("trend");
+        w.begin_array();
+        for p in &self.trend {
+            w.begin_object();
+            w.key("at");
+            w.string(&p.at);
+            w.key("verdict");
+            w.string(p.verdict.code());
+            w.key("cpu_avg");
+            w.opt_int(p.cpu_avg.map(|v| v as i64));
+            w.key("gpu_avg");
+            w.opt_int(p.gpu_avg.map(|v| v as i64));
+            w.key("cpu_peak");
+            w.opt_int(p.cpu_peak.map(|v| v as i64));
+            w.key("gpu_peak");
+            w.opt_int(p.gpu_peak.map(|v| v as i64));
+            w.key("cpu_rpm_avg");
+            w.opt_int(p.cpu_rpm_avg.map(|v| v as i64));
+            w.key("gpu_rpm_avg");
+            w.opt_int(p.gpu_rpm_avg.map(|v| v as i64));
+            w.end_object();
+        }
+        w.end_array();
 
         w.key("limitations");
         w.begin_array();
@@ -1457,6 +1996,7 @@ mod tests {
             snapshot,
             samples,
             window: DiagWindow::FiveMinutes,
+            baseline: None,
         };
         build_report(&input)
     }
@@ -1578,6 +2118,7 @@ mod tests {
             snapshot,
             samples: &samples,
             window: DiagWindow::FiveMinutes,
+            baseline: None,
         };
         let report = build_report(&input);
         assert_eq!(report.verdict, DiagVerdict::Critical);
@@ -1649,6 +2190,7 @@ mod tests {
                 snapshot,
                 samples: &samples,
                 window: DiagWindow::FiveMinutes,
+            baseline: None,
             };
             build_report(&input)
         };
@@ -1718,5 +2260,143 @@ mod tests {
         assert_eq!(report.check("sensor_activity").unwrap().status, CheckStatus::Fail);
         assert_eq!(report.metrics.sample_count, 0);
         let _ = crate::json::parse(&report.to_json()).unwrap();
+    }
+
+    fn report_with_baseline(
+        samples: &[HistorySample],
+        mode: ThermalMode,
+        baseline: Option<&DiagBaseline>,
+    ) -> DiagReport {
+        let fans = fans();
+        let settings = settings(mode);
+        let stats = AwccDeviceStats {
+            reads: 1200,
+            writes: 20,
+            failures: 0,
+            health: ChannelHealth::Ok,
+            ustt_balanced_works: Some(true),
+        };
+        let snapshot = ThermalSnapshot {
+            sequence: 300,
+            at_ms: samples.last().map(|s| s.at_ms).unwrap_or(0),
+            cpu_c: Some(65),
+            gpu_c: Some(55),
+            cpu_rpm: Some(2400),
+            gpu_rpm: Some(2300),
+            mode,
+            health: ChannelHealth::Ok,
+            fail_safe: FailSafeState::Idle,
+            cpu_fan_speed: Some(150),
+            gpu_fan_speed: Some(140),
+            cpu_fan_percent: None,
+            gpu_fan_percent: None,
+        };
+        let input = DiagInput {
+            generated_at: "2026-12-19 15:10:00.000",
+            app_version: "3.0.1",
+            eval_ms: 2,
+            device_name: "Dell Inc. Dell G15 5510",
+            bios: "BIOS 1.43.0",
+            backend: "WMI",
+            gpu_source: Some("NVIDIA GeForce RTX 3050 Ti Laptop GPU"),
+            admin: true,
+            simulated: false,
+            safe_mode: false,
+            hidden: false,
+            sample_period_ms: 1000,
+            stalled: false,
+            channel_error: None,
+            stats: &stats,
+            fans: &fans,
+            settings: &settings,
+            snapshot,
+            samples,
+            window: DiagWindow::FiveMinutes,
+            baseline,
+        };
+        build_report(&input)
+    }
+
+    #[test]
+    fn baseline_roundtrips_and_comparison_reports_deviations() {
+        let samples = healthy_samples();
+        let baseline_report = base_report(&samples, ThermalMode::GMode);
+        let mut baseline = DiagBaseline::from_report(&baseline_report, "2026-12-19 15:00:00.000");
+        assert!(baseline.trend.is_empty());
+        baseline.record_trend_point(&baseline_report);
+        assert_eq!(baseline.trend.len(), 1);
+        assert_eq!(baseline.metrics.cpu_avg, baseline_report.metrics.cpu_avg);
+        let text = baseline.to_json();
+        let parsed = DiagBaseline::from_json(&text).expect("baseline file must parse");
+        assert_eq!(parsed, baseline);
+
+        // Every CPU/GPU temperature +5℃: deviations must be positive and match
+        // (current - baseline) / baseline * 100.
+        let mut hotter = healthy_samples();
+        for s in hotter.iter_mut() {
+            s.cpu_c = s.cpu_c.map(|v| v + 5);
+            s.gpu_c = s.gpu_c.map(|v| v + 5);
+        }
+        let cur = report_with_baseline(&hotter, ThermalMode::GMode, Some(&baseline));
+        let cmp = cur.baseline.as_ref().expect("report carries comparison");
+        assert!(cmp.comparable, "{}", cmp.mismatch);
+        assert!((cur.metrics.cpu_avg.unwrap() - baseline.metrics.cpu_avg.unwrap()).abs() == 5);
+        assert_eq!(cmp.metrics, baseline.metrics);
+        let base_cpu = baseline.metrics.cpu_avg.unwrap() as f32;
+        let cur_cpu = cur.metrics.cpu_avg.unwrap() as f32;
+        let expect = (cur_cpu - base_cpu) / base_cpu * 100.0;
+        assert!((cmp.cpu_avg_pct.unwrap() - expect).abs() < 0.01);
+        assert!(cmp.cpu_avg_pct.unwrap() > 0.0);
+        assert!(cmp.summary.contains("CPU 均温 +"), "{}", cmp.summary);
+        assert_eq!(cur.trend.len(), 1);
+
+        // The exported JSON carries numeric deviations and the trend list.
+        let parsed = crate::json::parse(&cur.to_json()).unwrap();
+        let bl = parsed.get("baseline").unwrap();
+        assert_eq!(bl.get("comparable").and_then(|v| v.as_bool()), Some(true));
+        let d = bl
+            .get("deviation_pct")
+            .unwrap()
+            .get("cpu_avg")
+            .unwrap()
+            .as_f64()
+            .unwrap();
+        assert!((d - expect as f64).abs() < 0.02, "deviation {d} vs {expect}");
+        assert_eq!(parsed.get("trend").unwrap().as_arr().unwrap().len(), 1);
+
+        // Different mode ⇒ marked non-comparable, but values are still shown.
+        let other = report_with_baseline(&samples, ThermalMode::Balanced, Some(&baseline));
+        let cmp = other.baseline.as_ref().unwrap();
+        assert!(!cmp.comparable);
+        assert!(cmp.mismatch.contains("模式不同"));
+        assert!(cmp.summary.contains("CPU 均温"));
+    }
+
+    #[test]
+    fn trend_records_are_deduplicated_and_capped() {
+        let report = base_report(&healthy_samples(), ThermalMode::GMode);
+        let mut baseline = DiagBaseline::from_report(&report, "t0");
+        for _ in 0..5 {
+            baseline.record_trend_point(&report);
+        }
+        assert_eq!(baseline.trend.len(), 1, "identical metrics refresh the timestamp only");
+        for i in 1..=30u64 {
+            let mut s = healthy_samples();
+            for x in s.iter_mut() {
+                x.cpu_c = x.cpu_c.map(|v| v + (i % 7) as i16);
+            }
+            baseline.record_trend_point(&base_report(&s, ThermalMode::GMode));
+        }
+        assert_eq!(baseline.trend.len(), TREND_LIMIT);
+        let roundtrip = DiagBaseline::from_json(&baseline.to_json()).unwrap();
+        assert_eq!(roundtrip.trend.len(), TREND_LIMIT);
+        assert_eq!(roundtrip, baseline);
+    }
+
+    #[test]
+    fn corrupt_or_unknown_baseline_files_are_rejected() {
+        assert!(DiagBaseline::from_json("not json").is_err());
+        assert!(DiagBaseline::from_json("{\"schema_version\":\"9.9\"}").is_err());
+        assert!(DiagBaseline::from_json("{\"schema_version\":\"1.0\"}").is_err());
     }
 }

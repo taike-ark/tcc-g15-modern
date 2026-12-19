@@ -168,6 +168,7 @@ pub enum Action {
     RestartAsAdmin,
     RunDiagnostics,
     ExportDiagnostics,
+    SetDiagBaseline,
     SetDiagWindow(DiagWindow),
     Minimize,
     Maximize,
@@ -1577,6 +1578,32 @@ mod tests {
         );
         assert_eq!(DiagWindow::OneMinute.window_ms(), 60_000);
         assert_eq!(DiagWindow::FifteenMinutes.window_ms(), 900_000);
+    }
+
+    #[test]
+    fn wheel_at_bottom_does_not_bounce_or_jitter() {
+        let mut ui = Ui::new(AppSettings::default(), false);
+        ui.page = Page::Settings;
+        ui.scroll_max = 600.0;
+        for _ in 0..30 {
+            ui.on_wheel(-1.0);
+        }
+        assert_eq!(ui.scroll, 600.0);
+        // Already at the bottom: further wheel-down must be a no-op, not a
+        // jump back up (the old bug fed scroll_max back into the content y).
+        assert!(!ui.on_wheel(-1.0));
+        assert_eq!(ui.scroll, 600.0);
+        // Scrolling up still works as usual.
+        assert!(ui.on_wheel(1.0));
+        assert_eq!(ui.scroll, 558.0);
+        // The diagnostics page shares the same handler and limit behaviour.
+        ui.page = Page::Diagnostics;
+        ui.scroll = 190.0;
+        ui.scroll_max = 200.0;
+        assert!(ui.on_wheel(-1.0));
+        assert_eq!(ui.scroll, 200.0);
+        assert!(!ui.on_wheel(-1.0));
+        assert_eq!(ui.scroll, 200.0);
     }
 
     #[test]

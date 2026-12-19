@@ -39,6 +39,14 @@ impl Json {
         }
     }
 
+    pub fn as_f64(&self) -> Option<f64> {
+        match self {
+            Json::Int(v) => Some(*v as f64),
+            Json::Float(v) => Some(*v),
+            _ => None,
+        }
+    }
+
     pub fn as_bool(&self) -> Option<bool> {
         match self {
             Json::Bool(b) => Some(*b),
@@ -436,6 +444,35 @@ impl JsonWriter {
     pub fn opt_int(&mut self, value: Option<i64>) {
         match value {
             Some(v) => self.int(v),
+            None => self.null(),
+        }
+    }
+
+    /// Write a finite number with up to two decimals; non-finite → null.
+    pub fn float(&mut self, value: f64) {
+        self.before_value();
+        if value.is_finite() {
+            let mut s = format!("{:.2}", value);
+            if s.contains('.') {
+                while s.ends_with('0') {
+                    s.pop();
+                }
+                if s.ends_with('.') {
+                    s.pop();
+                }
+            }
+            if s == "-0" {
+                s = "0".to_string();
+            }
+            self.out.push_str(&s);
+        } else {
+            self.out.push_str("null");
+        }
+    }
+
+    pub fn opt_float(&mut self, value: Option<f64>) {
+        match value {
+            Some(v) => self.float(v),
             None => self.null(),
         }
     }

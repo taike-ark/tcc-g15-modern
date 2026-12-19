@@ -136,7 +136,8 @@ Windows SDK 10.0.26100 的 `wbemcli.h` 编写，并在编译期断言结构大�
 
 - `tccg15-core::diagnostics::build_report` 是纯函数：输入当前快照、历史窗口、设置、设备/通道元信息，输出 `DiagReport`（结论、8 项自检、事件、指标、遥测副本、局限）。
 - 诊断过程不调用 WMI、不写模式/占空比/配置；缺失值不插值、不编造，缺数据的检查标「不适用」。
-- 宿主只在 Diagnostics 页用当前快照重建报告（`refresh_diag_report`）；`重新运行诊断` = 立即重算，`导出报告` = 写自包含脱敏 JSON。详见 `06-diagnostics.md`。
+- 宿主只在 Diagnostics 页用当前快照重建报告（`refresh_diag_report`）；`重新运行诊断` = 立即重算，`导出报告` = 写自包含脱敏 JSON。
+- 基线/趋势存在数据目录的 `diagnostics-baseline.json`（`DiagBaseline` 纯数据结构 + `compare_with_baseline` 纯函数）；首次 ≥30 样本自动建立，手动可更新；只读诊断不写硬件，只写这个报告/基线文件。详见 `06-diagnostics.md`。
 
 ## 9. 已知取舍
 

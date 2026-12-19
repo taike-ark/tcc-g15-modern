@@ -12,7 +12,9 @@ use tccg15_app::paths::DataPaths;
 use tccg15_app::perf::PerfMeter;
 use tccg15_app::session_marker::SessionMarker;
 use tccg15_app::store::SettingsStore;
-use tccg15_core::diagnostics::{build_report, DiagInput};
+use tccg15_core::diagnostics::{
+    build_report, DiagBaseline, DiagInput, BASELINE_FILE_NAME, BASELINE_MIN_SAMPLES,
+};
 use tccg15_core::history::{take_window, HistoryBuffer, HistorySample};
 use tccg15_core::model::ChannelHealth;
 use tccg15_core::protocol::ThermalMode;
@@ -88,6 +90,8 @@ pub struct Host {
     hidden_state: bool,
     pending_mode: Option<ThermalMode>,
     mode_result_seq: u64,
+    /// Persistent diagnostics baseline + trend (diagnostics-baseline.json).
+    diag_baseline: Option<DiagBaseline>,
 }
 
 impl Host {
@@ -162,6 +166,20 @@ impl Host {
         let marker = SessionMarker::new(paths.session_marker.clone());
         marker.write(settings.mode);
 
+        let diag_baseline = {
+            let path = paths.dir.join(BASELINE_FILE_NAME);
+            match std::fs::read_to_string(&path) {
+                Ok(text) => match DiagBaseline::from_json(&text) {
+                    Ok(baseline) => Some(baseline),
+                    Err(error) => {
+                        log.info(&format!("诊断基线文件无法读取({}):{}", path.display(), error));
+                        None
+                    }
+                },
+                Err(_) => None,
+            }
+        };
+
         let mut host = Self {
             hwnd,
             cli,
@@ -195,6 +213,7 @@ impl Host {
             hidden_state: false,
             pending_mode: None,
             mode_result_seq: 0,
+            diag_baseline,
         };
         host.perf = PerfMeter::new(host.cli.perf, Some(host.log.clone()));
         host.renderer = Self::create_renderer(hwnd);
@@ -395,35 +414,66 @@ impl Host {
     fn refresh_diag_report(&mut self) {
         let started = Instant::now();
         let generated_at = time_label();
-        let report = {
-            let ui = &self.ui;
-            let input = DiagInput {
-                generated_at: &generated_at,
-                app_version: env!("CARGO_PKG_VERSION"),
-                eval_ms: 0,
-                device_name: &ui.diag.device_name,
-                bios: &ui.diag.bios,
-                backend: &ui.diag.backend,
-                gpu_source: ui.diag.gpu_source.as_deref(),
-                admin: ui.diag.admin,
-                simulated: ui.diag.simulated,
-                safe_mode: ui.diag.safe_mode,
-                hidden: self.hidden_state,
-                sample_period_ms: ui.settings.sample_period_ms.max(1) as u64,
-                stalled: ui.diag.stalled,
-                channel_error: ui.diag.channel_error.as_deref(),
-                stats: &ui.diag.stats,
-                fans: &ui.diag.fans,
-                settings: &ui.settings,
-                snapshot: ui.snapshot,
-                samples: &ui.history,
-                window: ui.diag_window,
-            };
-            build_report(&input)
-        };
-        let mut report = report;
+        let mut report = self.build_diag_report(&generated_at);
+        // First diagnostics run with enough evidence: freeze a baseline.
+        if self.diag_baseline.is_none() && report.metrics.sample_count >= BASELINE_MIN_SAMPLES {
+            let mut baseline = DiagBaseline::from_report(&report, &generated_at);
+            baseline.record_trend_point(&report);
+            if self.persist_baseline(&baseline) {
+                self.diag_baseline = Some(baseline);
+                report = self.build_diag_report(&generated_at);
+                self.log.info(&format!(
+                    "已自动建立诊断基线（{} 个样本，窗口 {} 分钟）",
+                    report.metrics.sample_count,
+                    report.window.window_ms() / 60_000
+                ));
+            }
+        }
         report.eval_ms = started.elapsed().as_millis() as u64;
         self.ui.diag_report = Some(report);
+    }
+
+    fn build_diag_report(&self, generated_at: &str) -> tccg15_core::diagnostics::DiagReport {
+        let ui = &self.ui;
+        let input = DiagInput {
+            generated_at,
+            app_version: env!("CARGO_PKG_VERSION"),
+            eval_ms: 0,
+            device_name: &ui.diag.device_name,
+            bios: &ui.diag.bios,
+            backend: &ui.diag.backend,
+            gpu_source: ui.diag.gpu_source.as_deref(),
+            admin: ui.diag.admin,
+            simulated: ui.diag.simulated,
+            safe_mode: ui.diag.safe_mode,
+            hidden: self.hidden_state,
+            sample_period_ms: ui.settings.sample_period_ms.max(1) as u64,
+            stalled: ui.diag.stalled,
+            channel_error: ui.diag.channel_error.as_deref(),
+            stats: &ui.diag.stats,
+            fans: &ui.diag.fans,
+            settings: &ui.settings,
+            snapshot: ui.snapshot,
+            samples: &ui.history,
+            window: ui.diag_window,
+            baseline: self.diag_baseline.as_ref(),
+        };
+        build_report(&input)
+    }
+
+    /// Atomically write the baseline/trend file next to settings.json.
+    fn persist_baseline(&self, baseline: &DiagBaseline) -> bool {
+        let path = self.paths.dir.join(BASELINE_FILE_NAME);
+        let tmp = path.with_extension("json.tmp");
+        let result = std::fs::write(&tmp, baseline.to_json()).and_then(|_| std::fs::rename(&tmp, &path));
+        match result {
+            Ok(()) => true,
+            Err(error) => {
+                self.log
+                    .info(&format!("保存诊断基线失败:{}", error));
+                false
+            }
+        }
     }
 
     /// Save the self-contained diagnostics report as JSON. The report holds no
@@ -741,14 +791,51 @@ impl Host {
                 Action::RunDiagnostics => {
                     self.refresh_history();
                     self.refresh_diag_report();
-                    if let Some(report) = &self.ui.diag_report {
-                        self.ui.set_toast(format!(
+                    // Append a trend record when a baseline exists. Identical
+                    // back-to-back runs only refresh the timestamp.
+                    if let Some(mut baseline) = self.diag_baseline.clone() {
+                        if let Some(report) = self.ui.diag_report.clone() {
+                            baseline.record_trend_point(&report);
+                            if self.persist_baseline(&baseline) {
+                                self.diag_baseline = Some(baseline);
+                                self.refresh_diag_report();
+                            }
+                        }
+                    }
+                    let toast = self.ui.diag_report.as_ref().map(|report| {
+                        format!(
                             "诊断已更新:{} · {} 通过 / {} 警告 / {} 异常",
                             report.verdict.label(),
                             report.pass_count(),
                             report.warn_count(),
                             report.fail_count()
-                        ));
+                        )
+                    });
+                    if let Some(toast) = toast {
+                        self.ui.set_toast(toast);
+                    }
+                    self.invalidate();
+                }
+                Action::SetDiagBaseline => {
+                    self.refresh_history();
+                    self.refresh_diag_report();
+                    if let Some(report) = self.ui.diag_report.clone() {
+                        let created_at = time_label();
+                        let mut baseline = DiagBaseline::from_report(&report, &created_at);
+                        if let Some(old) = &self.diag_baseline {
+                            // Keep the historical trend; only the reference
+                            // measurement changes.
+                            baseline.trend = old.trend.clone();
+                        }
+                        baseline.record_trend_point(&report);
+                        if self.persist_baseline(&baseline) {
+                            self.diag_baseline = Some(baseline);
+                            self.refresh_diag_report();
+                            self.log.info(&format!("诊断基线已手动更新:{created_at}"));
+                            self.ui.set_toast(format!("诊断基线已更新（{created_at}）"));
+                        } else {
+                            self.ui.set_toast("基线保存失败，详见日志");
+                        }
                     }
                     self.invalidate();
                 }
