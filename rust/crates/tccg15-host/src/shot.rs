@@ -96,12 +96,17 @@ fn build_ui(page: Page, theme_pref: ThemePreference, settings: &AppSettings) -> 
     ui.theme_pref = theme_pref;
     ui.theme = resolve(theme_pref, false);
     ui.snapshot = demo_snapshot();
+    if page == Page::Curve {
+        // The curve screenshot documents the editable custom curve; other
+        // pages keep the Balanced demo snapshot.
+        ui.snapshot.mode = ThermalMode::Custom;
+    }
     ui.diag = demo_diag();
     ui.settings = demo.clone();
     ui.history = demo_history(320);
     ui.range = tccg15_ui::HistoryRange::FiveMinutes;
     ui.status_left = "设备就绪 · 1 Hz · 已采样 300 次".to_string();
-    ui.status_right = "均衡 · 失效保护:正常".to_string();
+    ui.status_right = format!("{} · 失效保护:正常", ui.snapshot.mode.display_name());
     ui.curve_points = demo.cpu_curve.clone();
     ui.curve_role = FanRole::Cpu;
     ui.curve_enabled = true;

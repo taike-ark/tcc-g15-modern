@@ -405,48 +405,97 @@ impl Ui {
         self.card(out, left);
         self.card(out, right);
 
+        // The editor only ever drives the fans in Custom mode. Balanced and
+        // G mode are run by the Dell firmware, which exposes no curve to the
+        // app, so showing the editable custom curve there would be misleading.
+        let custom_active = self.snapshot.mode == ThermalMode::Custom;
+        let mode = self.snapshot.mode;
+
         // Role + enable
         let cpu = self.curve_role == FanRole::Cpu;
         let chip_w = 64.0;
         self.chip(out, r(left.left + 18.0, left.top + 14.0, chip_w, 26.0), "CPU", cpu, Action::SetCurveRole(FanRole::Cpu));
         self.chip(out, r(left.left + 18.0 + chip_w + 6.0, left.top + 14.0, chip_w, 26.0), "GPU", !cpu, Action::SetCurveRole(FanRole::Gpu));
-        let enable_rect = r(left.right - 140.0, left.top + 14.0, 120.0, 26.0);
-        out.text_right("启用曲线", enable_rect.left - 4.0, enable_rect.top, 74.0, 26.0, FS_CAPTION, W_BODY, p.text_secondary);
-        let toggle_rect = r(enable_rect.right - 44.0, enable_rect.top + 2.0, 44.0, 22.0);
-        self.toggle(out, toggle_rect, self.curve_enabled, Action::SetCurveEnabled(!self.curve_enabled));
-        let _ = enable_rect;
+        if custom_active {
+            let enable_rect = r(left.right - 140.0, left.top + 14.0, 120.0, 26.0);
+            out.text_right("启用曲线", enable_rect.left - 4.0, enable_rect.top, 74.0, 26.0, FS_CAPTION, W_BODY, p.text_secondary);
+            let toggle_rect = r(enable_rect.right - 44.0, enable_rect.top + 2.0, 44.0, 22.0);
+            self.toggle(out, toggle_rect, self.curve_enabled, Action::SetCurveEnabled(!self.curve_enabled));
+            let _ = enable_rect;
+        } else {
+            out.text_right(
+                &format!("{} · 固件控制", mode.display_name()),
+                left.left + 170.0,
+                left.top + 14.0,
+                left.width() - 188.0,
+                26.0,
+                FS_CAPTION,
+                W_BODY,
+                self.theme.mode_color(mode),
+            );
+        }
 
         let plot = r(left.left + 18.0, left.top + 56.0, left.width() - 36.0, left.height() - 156.0);
-        self.draw_curve_editor(out, plot);
-
-        // Presets
-        let preset_y = left.bottom - 88.0;
-        out.text_left("预设", left.left + 18.0, preset_y, 32.0, 24.0, FS_CAPTION, W_BODY, p.text_tertiary);
-        let names = ["静音", "均衡", "性能"];
-        for (i, name) in names.iter().enumerate() {
-            let chip = r(left.left + 54.0 + i as f32 * 60.0, preset_y, 54.0, 24.0);
-            self.chip(out, chip, name, false, Action::LoadPreset { role: self.curve_role, name: name.to_string() });
+        if custom_active {
+            self.draw_curve_editor(out, plot);
+        } else {
+            self.draw_firmware_curve_state(out, plot);
         }
-        // Actions
-        let apply = r(left.right - 116.0, left.bottom - 90.0, 98.0, 32.0);
-        self.button(out, apply, "应用曲线", true, Action::ApplyCurve { role: self.curve_role, points: self.curve_points.clone(), enabled: self.curve_enabled });
-        let reset = r(left.right - 236.0, left.bottom - 90.0, 112.0, 32.0);
-        self.button(out, reset, "重置为预设", false, Action::LoadPreset { role: self.curve_role, name: self.settings.curve_preset.clone() });
 
-        out.text_left(
-            "拖动节点调整;空白处单击加点;右键删除节点(至少保留 2 个)。吸附 5 ℃ / 5%。",
-            left.left + 18.0,
-            left.bottom - 44.0,
-            left.width() - 36.0,
-            18.0,
-            10.0,
-            W_BODY,
-            p.text_tertiary,
-        );
+        let preset_y = left.bottom - 88.0;
+        if custom_active {
+            // Presets
+            out.text_left("预设", left.left + 18.0, preset_y, 32.0, 24.0, FS_CAPTION, W_BODY, p.text_tertiary);
+            let names = ["静音", "均衡", "性能"];
+            for (i, name) in names.iter().enumerate() {
+                let chip = r(left.left + 54.0 + i as f32 * 60.0, preset_y, 54.0, 24.0);
+                self.chip(out, chip, name, false, Action::LoadPreset { role: self.curve_role, name: name.to_string() });
+            }
+            // Actions
+            let apply = r(left.right - 116.0, left.bottom - 90.0, 98.0, 32.0);
+            self.button(out, apply, "应用曲线", true, Action::ApplyCurve { role: self.curve_role, points: self.curve_points.clone(), enabled: self.curve_enabled });
+            let reset = r(left.right - 236.0, left.bottom - 90.0, 112.0, 32.0);
+            self.button(out, reset, "重置为预设", false, Action::LoadPreset { role: self.curve_role, name: self.settings.curve_preset.clone() });
+
+            out.text_left(
+                "拖动节点调整;空白处单击加点;右键删除节点(至少保留 2 个)。吸附 5 ℃ / 5%。",
+                left.left + 18.0,
+                left.bottom - 44.0,
+                left.width() - 36.0,
+                18.0,
+                10.0,
+                W_BODY,
+                p.text_tertiary,
+            );
+        } else {
+            out.text_left(
+                "自定义曲线编辑仅在「自定义」模式下可用。",
+                left.left + 18.0,
+                preset_y,
+                left.width() - 220.0,
+                24.0,
+                FS_CAPTION,
+                W_BODY,
+                p.text_tertiary,
+            );
+            let cta = r(left.right - 184.0, left.bottom - 90.0, 166.0, 32.0);
+            self.button(out, cta, "切到自定义并编辑", true, Action::OpenCustomCurve);
+            out.text_left(
+                "切回自定义后，曲线页恢复显示并可继续编辑你的自定义曲线，曲线不会丢失。",
+                left.left + 18.0,
+                left.bottom - 44.0,
+                left.width() - 36.0,
+                18.0,
+                10.0,
+                W_BODY,
+                p.text_tertiary,
+            );
+        }
 
         // Right panel
         let temp = if cpu { self.snapshot.cpu_c } else { self.snapshot.gpu_c };
         let duty = if cpu { self.snapshot.cpu_fan_speed } else { self.snapshot.gpu_fan_speed };
+        let rpm = if cpu { self.snapshot.cpu_rpm } else { self.snapshot.gpu_rpm };
         self.card_title(out, right, "当前状态");
         let color = self.theme.temp_color(cpu, temp);
         out.text_left("温度", right.left + 18.0, right.top + 54.0, 60.0, 22.0, FS_CAPTION, W_BODY, p.text_tertiary);
@@ -461,87 +510,185 @@ impl Ui {
             0,
         );
         out.text_left("°C", right.left + 104.0, right.top + 96.0, 40.0, 24.0, 14.0, W_MEDIUM, color);
-        let target = evaluate_draft(&self.curve_points, temp);
-        out.text_left(
-            &format!("曲线目标占空比 {}%", target.map(|v| v * 100 / 255).unwrap_or(0)),
-            right.left + 18.0,
-            right.top + 128.0,
-            right.width() - 36.0,
-            20.0,
-            11.0,
-            W_BODY,
-            p.text_secondary,
-        );
-        out.text_left(
-            &format!("当前写入 {}", duty.map(|v| format!("{}%", v * 100 / 255)).unwrap_or_else(|| "--".into())),
-            right.left + 18.0,
-            right.top + 148.0,
-            right.width() - 36.0,
-            18.0,
-            10.0,
-            W_BODY,
-            p.text_tertiary,
-        );
-        out.line(right.left + 18.0, right.top + 158.0, right.right - 18.0, right.top + 158.0, 1.0, p.divider);
-        out.text_left("节点", right.left + 18.0, right.top + 172.0, 60.0, 20.0, FS_CAPTION, W_BODY, p.text_tertiary);
-        out.text_right(
-            &format!("{} 个", self.curve_points.len()),
-            right.left + 54.0,
-            right.top + 172.0,
-            right.width() - 72.0,
-            20.0,
-            FS_CAPTION,
-            W_MEDIUM,
-            p.text,
-        );
-        let list_top = right.top + 200.0;
-        let max_rows = ((right.height() - 300.0) / 22.0).max(2.0) as usize;
-        for (i, point) in self.curve_points.iter().take(max_rows).enumerate() {
-            let y = list_top + i as f32 * 22.0;
+        if custom_active {
+            out.line(right.left + 18.0, right.top + 158.0, right.right - 18.0, right.top + 158.0, 1.0, p.divider);
+            let target = evaluate_draft(&self.curve_points, temp);
             out.text_left(
-                &format!("{} ℃", point.temp_c),
+                &format!("曲线目标占空比 {}%", target.map(|v| v * 100 / 255).unwrap_or(0)),
                 right.left + 18.0,
-                y,
-                60.0,
+                right.top + 128.0,
+                right.width() - 36.0,
                 20.0,
-                10.5,
+                11.0,
                 W_BODY,
                 p.text_secondary,
             );
+            out.text_left(
+                &format!("当前写入 {}", duty.map(|v| format!("{}%", v * 100 / 255)).unwrap_or_else(|| "--".into())),
+                right.left + 18.0,
+                right.top + 148.0,
+                right.width() - 36.0,
+                18.0,
+                10.0,
+                W_BODY,
+                p.text_tertiary,
+            );
+            out.text_left("节点", right.left + 18.0, right.top + 172.0, 60.0, 20.0, FS_CAPTION, W_BODY, p.text_tertiary);
             out.text_right(
-                &format!("{}%", point.speed * 100 / 255),
-                right.left + 78.0,
-                y,
-                right.width() - 96.0,
+                &format!("{} 个", self.curve_points.len()),
+                right.left + 54.0,
+                right.top + 172.0,
+                right.width() - 72.0,
                 20.0,
-                10.5,
+                FS_CAPTION,
                 W_MEDIUM,
                 p.text,
             );
-        }
-        if let Some(error) = curve_error(&self.curve_points) {
+            let list_top = right.top + 200.0;
+            let max_rows = ((right.height() - 300.0) / 22.0).max(2.0) as usize;
+            for (i, point) in self.curve_points.iter().take(max_rows).enumerate() {
+                let y = list_top + i as f32 * 22.0;
+                out.text_left(
+                    &format!("{} ℃", point.temp_c),
+                    right.left + 18.0,
+                    y,
+                    60.0,
+                    20.0,
+                    10.5,
+                    W_BODY,
+                    p.text_secondary,
+                );
+                out.text_right(
+                    &format!("{}%", point.speed * 100 / 255),
+                    right.left + 78.0,
+                    y,
+                    right.width() - 96.0,
+                    20.0,
+                    10.5,
+                    W_MEDIUM,
+                    p.text,
+                );
+            }
+            if let Some(error) = curve_error(&self.curve_points) {
+                out.text_left(
+                    &error,
+                    right.left + 18.0,
+                    right.bottom - 70.0,
+                    right.width() - 36.0,
+                    18.0,
+                    10.5,
+                    W_BODY,
+                    p.danger,
+                );
+            } else if !self.curve_enabled {
+                out.text_left(
+                    "曲线未启用,自定义模式下使用固定占空比。",
+                    right.left + 18.0,
+                    right.bottom - 48.0,
+                    right.width() - 36.0,
+                    18.0,
+                    10.5,
+                    W_BODY,
+                    p.text_tertiary,
+                );
+            }
+        } else {
             out.text_left(
-                &error,
+                &format!("{}模式", mode.display_name()),
                 right.left + 18.0,
-                right.bottom - 70.0,
+                right.top + 128.0,
                 right.width() - 36.0,
-                18.0,
-                10.5,
+                20.0,
+                11.0,
                 W_BODY,
-                p.danger,
+                p.text_secondary,
             );
-        } else if !self.curve_enabled {
             out.text_left(
-                "曲线未启用,自定义模式下使用固定占空比。",
+                "软件曲线 未生效（固件自动控制）",
                 right.left + 18.0,
-                right.bottom - 48.0,
+                right.top + 148.0,
                 right.width() - 36.0,
                 18.0,
+                10.0,
+                W_BODY,
+                p.text_tertiary,
+            );
+            out.line(right.left + 18.0, right.top + 172.0, right.right - 18.0, right.top + 172.0, 1.0, p.divider);
+            let rows: [(&str, String); 4] = [
+                ("当前模式", mode.display_name().to_string()),
+                ("风扇控制", "Dell 固件自动".to_string()),
+                ("软件曲线", "未生效".to_string()),
+                ("当前转速", format!("{} RPM", fmt_rpm(rpm))),
+            ];
+            for (i, (label, value)) in rows.iter().enumerate() {
+                let y = right.top + 184.0 + i as f32 * 24.0;
+                out.text_left(label, right.left + 18.0, y, 90.0, 20.0, FS_CAPTION, W_BODY, p.text_tertiary);
+                out.text_right(value, right.left + 96.0, y, right.width() - 114.0, 20.0, FS_CAPTION, W_MEDIUM, p.text);
+            }
+            out.text_left(
+                "此模式下不使用自定义曲线，应用也不向风扇写入占空比。",
+                right.left + 18.0,
+                right.bottom - 64.0,
+                right.width() - 36.0,
+                36.0,
                 10.5,
                 W_BODY,
                 p.text_tertiary,
             );
         }
+    }
+
+    /// Read-only placeholder shown on the curve page while Balanced / G mode
+    /// is active. The firmware owns fan control in those modes and its curve
+    /// cannot be read over WMI, so no curve is drawn rather than a made-up one.
+    fn draw_firmware_curve_state(&mut self, out: &mut Renderer, plot: Rect) {
+        let p = self.theme.palette;
+        let mode = self.snapshot.mode;
+        out.fill_rr(plot, 10.0, p.card_alt);
+        out.stroke_rr(plot, 10.0, 1.0, p.stroke);
+        let accent = self.theme.mode_color(mode);
+        let title_y = plot.top + (plot.height() * 0.5 - 66.0).max(16.0);
+        let w = plot.width() - 48.0;
+        out.text_center(
+            &format!("{} · 固件自动控制", mode.display_name()),
+            plot.left + 24.0,
+            title_y,
+            w,
+            30.0,
+            15.0,
+            W_SEMI,
+            accent,
+        );
+        out.text_center(
+            "此模式下风扇由 Dell 固件按内置曲线调节。",
+            plot.left + 24.0,
+            title_y + 38.0,
+            w,
+            22.0,
+            11.5,
+            W_BODY,
+            p.text_secondary,
+        );
+        out.text_center(
+            "应用不下发软件曲线，也无法从固件读取曲线数据。",
+            plot.left + 24.0,
+            title_y + 62.0,
+            w,
+            22.0,
+            11.5,
+            W_BODY,
+            p.text_secondary,
+        );
+        out.text_center(
+            "切回「自定义」可查看并继续编辑你的自定义曲线（曲线不会丢失）。",
+            plot.left + 24.0,
+            title_y + 94.0,
+            w,
+            22.0,
+            10.5,
+            W_BODY,
+            p.text_tertiary,
+        );
     }
 
     fn draw_curve_editor(&mut self, out: &mut Renderer, plot: Rect) {

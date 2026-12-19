@@ -24,6 +24,10 @@ pub const PAD: f32 = 26.0;
 pub const GAP: f32 = 14.0;
 /// Generous hit radius for curve nodes (the drawn node is only ~7 px).
 const CURVE_NODE_HIT_RADIUS: f32 = 20.0;
+/// Pointer travel (px) before a node that was just added by clicking starts
+/// following the cursor. Without it, ordinary click jitter would immediately
+/// snap the new node to the cursor's y and throw away the interpolated value.
+const CURVE_NEW_NODE_DRAG_THRESHOLD: f32 = 5.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -223,6 +227,9 @@ pub struct Ui {
     pub maximized: bool,
     pub last_ui_micros: u64,
     drag_curve_node: Option<usize>,
+    /// `(index, down_x, down_y)` when the active drag is a node created by
+    /// this press; the node only follows the pointer past a small dead zone.
+    curve_press: Option<(usize, f32, f32)>,
     pub show_custom_hint: bool,
 }
 
@@ -261,6 +268,7 @@ impl Ui {
             maximized: false,
             last_ui_micros: 0,
             drag_curve_node: None,
+            curve_press: None,
             show_custom_hint: false,
         }
     }
@@ -758,9 +766,19 @@ impl Ui {
                 }
                 HitKind::Curve => {
                     if let Some(index) = self.drag_curve_node {
-                        if self.drag_curve(index, x, y) {
-                            self.sync_curve_draft();
-                            actions.push(Action::SettingsLive(Box::new(self.settings.clone())));
+                        let jitter = match self.curve_press {
+                            Some((created, x0, y0)) if created == index => {
+                                ((x - x0).powi(2) + (y - y0).powi(2)).sqrt()
+                            }
+                            // An existing node was grabbed: drag at once.
+                            _ => f32::INFINITY,
+                        };
+                        if jitter >= CURVE_NEW_NODE_DRAG_THRESHOLD {
+                            self.curve_press = None;
+                            if self.drag_curve(index, x, y) {
+                                self.sync_curve_draft();
+                                actions.push(Action::SettingsLive(Box::new(self.settings.clone())));
+                            }
                         }
                     }
                 }
@@ -809,8 +827,20 @@ impl Ui {
             }
             HitKind::Curve => {
                 self.active = Some((id, HitKind::Curve, rect.left));
+                let before = self.curve_points.len();
                 if let Some(index) = self.curve_hit(x, y, true) {
                     self.drag_curve_node = Some(index);
+                    // A click on empty plot space adds a node at the curve's
+                    // interpolated value. Keep the press position so tiny
+                    // pointer jitter does not drag it off that value; only a
+                    // real drag lets the node follow the cursor.
+                    self.curve_press = if self.curve_points.len() > before {
+                        Some((index, x, y))
+                    } else {
+                        None
+                    };
+                } else {
+                    self.curve_press = None;
                 }
                 actions.push(Action::SettingsLive(Box::new(self.settings.clone())));
             }
@@ -827,6 +857,7 @@ impl Ui {
                 }
                 HitKind::Curve => {
                     self.drag_curve_node = None;
+                    self.curve_press = None;
                     actions.push(Action::SettingsCommit(Box::new(self.settings.clone())));
                 }
                 _ => {}
@@ -837,7 +868,7 @@ impl Ui {
 
     fn on_right_click(&mut self, x: f32, y: f32) -> Vec<Action> {
         let mut actions = Vec::new();
-        if self.page == Page::Curve {
+        if self.page == Page::Curve && self.snapshot.mode == ThermalMode::Custom {
             if let Some(index) = self.curve_hit(x, y, false) {
                 if self.curve_points.len() > 2 {
                     self.curve_points.remove(index);
@@ -900,11 +931,21 @@ impl Ui {
             }
             Action::SetMode(mode) => {
                 self.settings.mode = mode;
+                if mode != ThermalMode::Custom {
+                    // Leaving Custom: stop any edit in progress so the
+                    // read-only firmware view cannot mutate the draft.
+                    self.drag_curve_node = None;
+                    self.curve_press = None;
+                    self.active = None;
+                }
                 vec![Action::SetMode(mode)]
             }
             Action::OpenCustomCurve => {
                 self.page = Page::Curve;
                 self.show_custom_hint = true;
+                self.drag_curve_node = None;
+                self.curve_press = None;
+                self.active = None;
                 self.load_curve_draft();
                 self.curve_enabled = true;
                 self.settings.curve_enabled = true;
@@ -1020,26 +1061,103 @@ impl Ui {
         if nearest.is_some() {
             return nearest.map(|(i, _)| i);
         }
-        if create && plot.contains(x, y) {
+        if create && self.snapshot.mode == ThermalMode::Custom && plot.contains(x, y) {
             let temp = (x_to_temp(plot, x) / 5.0).round() as i32 * 5;
             let speed = (y_to_speed(plot, y) / 5.0).round() as i32 * 5;
             let temp = temp.clamp(35, 100);
             let speed = speed.clamp(0, 100);
             let firmware = (speed as f32 * 255.0 / 100.0).round() as i32;
-            let mut points = self.curve_points.clone();
-            let index = points.len();
-            points.push(CurvePointSetting {
-                temp_c: temp,
-                speed: firmware,
-            });
-            self.curve_points = points;
+            let index = self.insert_curve_point(temp, firmware);
             self.sync_curve_draft();
             return Some(index);
         }
         None
     }
 
+    /// Insert a newly clicked node into the draft and return its index.
+    ///
+    /// The draft keeps the user's order (nodes may be dragged past each other),
+    /// but a *new* node is placed where the drawn polyline can actually turn at
+    /// it: between the two temperature neighbours, or next to the boundary
+    /// node when it extends the curve. Appending at the end made the polyline
+    /// walk back from the last node to the new one (an extra line crossing the
+    /// chart).
+    ///
+    /// Between two nodes the default speed is the curve's value at the clicked
+    /// temperature (linear interpolation of those two neighbours, rounded the
+    /// same way as the engine), so merely adding a node does not change the
+    /// shape of the curve. Outside the current temperature range there is no
+    /// pair to interpolate between, so the clicked speed is used.
+    fn insert_curve_point(&mut self, temp: i32, click_speed: i32) -> usize {
+        let points = &self.curve_points;
+
+        // Strict neighbours in temperature order. Ties keep the later index,
+        // matching `FanCurve::new` where the last duplicate temperature wins.
+        let mut below: Option<(i32, usize)> = None;
+        let mut above: Option<(i32, usize)> = None;
+        let mut equal: Option<usize> = None;
+        for (i, p) in points.iter().enumerate() {
+            if p.temp_c < temp {
+                if below.map(|(t, _)| p.temp_c >= t).unwrap_or(true) {
+                    below = Some((p.temp_c, i));
+                }
+            } else if p.temp_c > temp {
+                if above.map(|(t, _)| p.temp_c <= t).unwrap_or(true) {
+                    above = Some((p.temp_c, i));
+                }
+            } else {
+                equal = Some(i);
+            }
+        }
+
+        let (index, speed) = if let Some(i) = equal {
+            // Same temperature as an existing node: the engine lets the later
+            // duplicate win, so put the new node right after it.
+            (i + 1, click_speed)
+        } else if let (Some((lo_t, lo_i)), Some((hi_t, hi_i))) = (below, above) {
+            let lo = points[lo_i];
+            let hi = points[hi_i];
+            let span = hi_t - lo_t;
+            let value = if span > 0 {
+                let t = (temp - lo_t) as f64 / span as f64;
+                lo.speed as f64 + (hi.speed - lo.speed) as f64 * t
+            } else {
+                hi.speed as f64
+            };
+            let rounded = if value >= 0.0 {
+                (value + 0.5).floor() as i32
+            } else {
+                (value - 0.5).ceil() as i32
+            };
+            (lo_i.max(hi_i), rounded.clamp(0, 255))
+        } else if let Some((_, boundary)) = above {
+            // Below the coldest node: extend on the outside of the polyline.
+            let index = if boundary == 0 { 0 } else { boundary + 1 };
+            (index, click_speed)
+        } else if let Some((_, boundary)) = below {
+            // Above the hottest node.
+            let index = if boundary == 0 { 0 } else { boundary + 1 };
+            (index, click_speed)
+        } else {
+            (0, click_speed)
+        };
+
+        self.curve_points.insert(
+            index.min(self.curve_points.len()),
+            CurvePointSetting {
+                temp_c: temp,
+                speed,
+            },
+        );
+        index
+    }
+
     fn drag_curve(&mut self, index: usize, x: f32, y: f32) -> bool {
+        // Balanced / G mode are firmware-controlled: the custom draft is not
+        // active there and must not be edited behind the read-only notice.
+        if self.snapshot.mode != ThermalMode::Custom {
+            return false;
+        }
         let plot = self.curve_plot();
         let temp = (x_to_temp(plot, x) / 5.0).round() as i32 * 5;
         let speed = (y_to_speed(plot, y) / 5.0).round() as i32 * 5;
@@ -1173,6 +1291,253 @@ mod tests {
             .any(|a| matches!(a, Action::SettingsLive(_))));
         assert_eq!(ui.curve_points[0].temp_c, 60);
         assert_eq!(ui.settings.cpu_curve[0].temp_c, 60);
+    }
+
+    #[test]
+    fn adding_node_between_two_nodes_interpolates_and_bends_the_polyline() {
+        let mut ui = Ui::new(AppSettings::default(), false);
+        ui.width = 1000.0;
+        ui.height = 700.0;
+        ui.page = Page::Curve;
+        ui.curve_points = vec![
+            CurvePointSetting {
+                temp_c: 40,
+                speed: 40,
+            },
+            CurvePointSetting {
+                temp_c: 60,
+                speed: 120,
+            },
+            CurvePointSetting {
+                temp_c: 80,
+                speed: 200,
+            },
+        ];
+        ui.sync_curve_draft();
+        let plot = ui.curve_plot();
+        // Click between 40℃/40 and 60℃/120 at 50℃, deliberately far below the
+        // drawn line: the new node must take the line's value (80), not the
+        // cursor's y (25% ≈ 64).
+        let x = temp_to_x(plot, 50);
+        let y = speed_to_y(plot, 64);
+        let index = ui.curve_hit(x, y, true).expect("click inside plot adds a node");
+        assert_eq!(index, 1);
+        assert_eq!(
+            ui.curve_points.iter().map(|p| p.temp_c).collect::<Vec<_>>(),
+            vec![40, 50, 60, 80]
+        );
+        assert_eq!(ui.curve_points[1].temp_c, 50);
+        assert_eq!(ui.curve_points[1].speed, 80);
+        // The order preserved by the draft is the order the editor draws, so
+        // the polyline turns at the new node; settings received the same draft.
+        assert_eq!(ui.settings.cpu_curve[1].temp_c, 50);
+        assert_eq!(ui.settings.cpu_curve[1].speed, 80);
+    }
+
+    #[test]
+    fn adding_node_between_uneven_neighbours_keeps_the_curve_shape() {
+        let mut ui = Ui::new(AppSettings::default(), false);
+        ui.width = 1000.0;
+        ui.height = 700.0;
+        ui.page = Page::Curve;
+        // Intentionally non-increasing order: the user crossed two nodes
+        // earlier, and the editor keeps that order.
+        ui.curve_points = vec![
+            CurvePointSetting {
+                temp_c: 80,
+                speed: 200,
+            },
+            CurvePointSetting {
+                temp_c: 40,
+                speed: 40,
+            },
+            CurvePointSetting {
+                temp_c: 60,
+                speed: 120,
+            },
+        ];
+        let plot = ui.curve_plot();
+        // 55℃ lies between 40℃/40 and 60℃/120 → 40 + (120-40)*15/20 = 100.
+        let x = temp_to_x(plot, 55);
+        let y = speed_to_y(plot, 255);
+        let index = ui.curve_hit(x, y, true).unwrap();
+        assert_eq!(ui.curve_points[index].temp_c, 55);
+        assert_eq!(ui.curve_points[index].speed, 100);
+        // Inserted between its two bracketing neighbours in the user's order
+        // (40℃ at index 1, 60℃ at index 2), not appended at the end.
+        assert_eq!(index, 2);
+        assert_eq!(
+            ui.curve_points.iter().map(|p| p.temp_c).collect::<Vec<_>>(),
+            vec![80, 40, 55, 60]
+        );
+    }
+
+    #[test]
+    fn adding_node_outside_the_range_uses_the_clicked_speed() {
+        let mut ui = Ui::new(AppSettings::default(), false);
+        ui.width = 1000.0;
+        ui.height = 700.0;
+        ui.page = Page::Curve;
+        ui.curve_points = vec![
+            CurvePointSetting {
+                temp_c: 50,
+                speed: 60,
+            },
+            CurvePointSetting {
+                temp_c: 70,
+                speed: 140,
+            },
+            CurvePointSetting {
+                temp_c: 90,
+                speed: 255,
+            },
+        ];
+        let plot = ui.curve_plot();
+        // Colder than every node: inserted at the front, speed from the click
+        // (25% → 64 firmware units) because there is no bracketing pair.
+        let x = temp_to_x(plot, 35);
+        let y = speed_to_y(plot, 64);
+        let index = ui.curve_hit(x, y, true).unwrap();
+        assert_eq!(index, 0);
+        assert_eq!(ui.curve_points[0].temp_c, 35);
+        assert_eq!(ui.curve_points[0].speed, 64);
+        // Hotter than every node: appended at the end with the clicked speed.
+        let x = temp_to_x(plot, 95);
+        let y = speed_to_y(plot, 128);
+        let index = ui.curve_hit(x, y, true).unwrap();
+        assert_eq!(index, 4);
+        assert_eq!(ui.curve_points[4].temp_c, 95);
+        assert_eq!(ui.curve_points[4].speed, 128);
+        assert_eq!(
+            ui.curve_points.iter().map(|p| p.temp_c).collect::<Vec<_>>(),
+            vec![35, 50, 70, 90, 95]
+        );
+    }
+
+    #[test]
+    fn new_node_keeps_interpolated_value_on_click_jitter_and_follows_a_real_drag() {
+        let mut ui = Ui::new(AppSettings::default(), false);
+        ui.width = 1000.0;
+        ui.height = 700.0;
+        ui.page = Page::Curve;
+        ui.snapshot.mode = ThermalMode::Custom;
+        ui.curve_points = vec![
+            CurvePointSetting {
+                temp_c: 40,
+                speed: 40,
+            },
+            CurvePointSetting {
+                temp_c: 60,
+                speed: 120,
+            },
+            CurvePointSetting {
+                temp_c: 80,
+                speed: 200,
+            },
+        ];
+        ui.sync_curve_draft();
+        let plot = ui.curve_plot();
+        // Same hit area the renderer registers for the editor.
+        ui.hits.push(Hit {
+            id: 1,
+            rect: crate::ui::pages::curve_hit_rect(plot),
+            kind: HitKind::Curve,
+        });
+        let x = temp_to_x(plot, 50);
+        let y = speed_to_y(plot, 64);
+        let actions = ui.on_mouse_down(x, y, false);
+        assert!(actions
+            .iter()
+            .any(|a| matches!(a, Action::SettingsLive(_))));
+        assert_eq!(ui.curve_points.len(), 4);
+        assert_eq!(ui.curve_points[1].temp_c, 50);
+        assert_eq!(ui.curve_points[1].speed, 80);
+        // Ordinary 2 px click jitter must not move the freshly added node.
+        ui.on_mouse_move(x + 1.0, y + 2.0);
+        assert_eq!(ui.curve_points[1].temp_c, 50);
+        assert_eq!(ui.curve_points[1].speed, 80);
+        // A real drag makes the node follow the pointer (55℃, snapped 80% →
+        // firmware 204).
+        let nx = temp_to_x(plot, 55);
+        let ny = speed_to_y(plot, 200);
+        let actions = ui.on_mouse_move(nx, ny);
+        assert!(actions
+            .iter()
+            .any(|a| matches!(a, Action::SettingsLive(_))));
+        assert_eq!(ui.curve_points[1].temp_c, 55);
+        assert_eq!(ui.curve_points[1].speed, 204);
+        // Releasing still commits the edited draft.
+        let actions = ui.on_mouse_up(nx, ny);
+        assert!(actions
+            .iter()
+            .any(|a| matches!(a, Action::SettingsCommit(_))));
+        assert!(ui.curve_press.is_none());
+        assert!(ui.drag_curve_node.is_none());
+    }
+
+    #[test]
+    fn balanced_mode_is_read_only_for_the_custom_curve() {
+        let mut ui = Ui::new(AppSettings::default(), false);
+        ui.width = 1000.0;
+        ui.height = 700.0;
+        ui.page = Page::Curve;
+        ui.snapshot.mode = ThermalMode::Balanced;
+        ui.settings.mode = ThermalMode::Balanced;
+        ui.curve_points = vec![
+            CurvePointSetting {
+                temp_c: 50,
+                speed: 60,
+            },
+            CurvePointSetting {
+                temp_c: 70,
+                speed: 140,
+            },
+            CurvePointSetting {
+                temp_c: 90,
+                speed: 255,
+            },
+        ];
+        ui.sync_curve_draft();
+        let before = ui.curve_points.clone();
+        let plot = ui.curve_plot();
+        // Clicking empty plot space must not add a node in a firmware mode.
+        let x = temp_to_x(plot, 60);
+        let y = speed_to_y(plot, 128);
+        assert_eq!(ui.curve_hit(x, y, true), None);
+        assert_eq!(ui.curve_points, before);
+        // Right click near a node must not delete it.
+        let nx = temp_to_x(plot, 70);
+        let ny = speed_to_y(plot, 140);
+        assert!(ui.on_right_click(nx, ny).is_empty());
+        assert_eq!(ui.curve_points, before);
+        // Dragging must not edit the draft behind the read-only notice.
+        assert!(!ui.drag_curve(0, temp_to_x(plot, 60), speed_to_y(plot, 200)));
+        assert_eq!(ui.curve_points, before);
+        // The custom curve is still stored and comes back when Custom is
+        // entered again.
+        let actions = ui.run_action(Action::OpenCustomCurve);
+        assert!(matches!(actions[0], Action::OpenCustomCurve));
+        assert_eq!(ui.page, Page::Curve);
+        assert_eq!(ui.curve_points, before);
+        assert!(ui.curve_enabled);
+    }
+
+    #[test]
+    fn leaving_custom_mode_drops_the_active_curve_drag() {
+        let mut ui = Ui::new(AppSettings::default(), false);
+        ui.width = 1000.0;
+        ui.height = 700.0;
+        ui.page = Page::Curve;
+        ui.drag_curve_node = Some(0);
+        ui.active = Some((1, HitKind::Curve, 0.0));
+        let actions = ui.run_action(Action::SetMode(ThermalMode::Balanced));
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::SetMode(ThermalMode::Balanced)]
+        ));
+        assert!(ui.drag_curve_node.is_none());
+        assert!(ui.active.is_none());
+        assert_eq!(ui.settings.mode, ThermalMode::Balanced);
     }
 
     #[test]
