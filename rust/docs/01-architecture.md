@@ -108,7 +108,9 @@ Windows SDK 10.0.26100 的 `wbemcli.h` 编写，并在编译期断言结构大�
 ## 7. Windows 集成
 
 - 无边框窗口：`WS_POPUP | WS_THICKFRAME`，`WM_NCCALCSIZE` 让客户区覆盖全窗，
-  `WM_NCHITTEST` 处理四边/四角缩放与标题栏拖动。`WM_GETMINMAXINFO` 显式把最大化窗口矩形
+  `WM_NCHITTEST` 处理四边/四角缩放与标题栏拖动。标题栏按钮（最小化/最大化/关闭）的 DIP 几何由
+  `tccg15_ui::title_bar_hit` 统一给出，`WM_NCHITTEST` 用 `window_hit_test` 做 DPI 换算后**按钮区优先**
+  于标题拖动与缩放边框（否则高 DPI 下按钮会被 HTCAPTION/HTTOP/HTRIGHT 吃掉点击）。`WM_GETMINMAXINFO` 显式把最大化窗口矩形
   钉到显示器工作区；`WM_NCCALCSIZE` 只有在提案矩形确实覆盖工作区时才把客户区设为工作区
   （拖最大化窗口的上边缘还原时系统可能仍报 `IsZoomed`，此时不能套用工作区坐标）。
 - DPI：进程启动时 `SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)`；

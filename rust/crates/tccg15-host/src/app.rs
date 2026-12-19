@@ -20,7 +20,7 @@ use tccg15_core::model::ChannelHealth;
 use tccg15_core::protocol::ThermalMode;
 use tccg15_core::settings::{AppSettings, ThemePreference};
 use tccg15_ui::render::Renderer;
-use tccg15_ui::{Action, Page, Ui};
+use tccg15_ui::{title_bar_hit, Action, Page, TitleHit, Ui};
 use tccg15_win::gui;
 use tccg15_win::input::hotkey_label;
 use tccg15_win::shell::TrayIcon;
@@ -1472,30 +1472,7 @@ impl Host {
                 unsafe { tccg15_win::ffi::ScreenToClient(self.hwnd, &mut point) };
                 let mut rc = RECT::default();
                 unsafe { tccg15_win::ffi::GetClientRect(self.hwnd, &mut rc) };
-                let border = 6;
-                let at_left = point.x < border;
-                let at_right = point.x >= rc.right - border;
-                let at_top = point.y < border;
-                let at_bottom = point.y >= rc.bottom - border;
-                let hit = match (at_left, at_right, at_top, at_bottom) {
-                    (true, _, true, _) => HTTOPLEFT,
-                    (_, true, true, _) => HTTOPRIGHT,
-                    (true, _, _, true) => HTBOTTOMLEFT,
-                    (_, true, _, true) => HTBOTTOMRIGHT,
-                    (true, false, false, false) => HTLEFT,
-                    (false, true, false, false) => HTRIGHT,
-                    (false, false, true, false) => HTTOP,
-                    (false, false, false, true) => HTBOTTOM,
-                    _ => HTCLIENT,
-                };
-                if hit != HTCLIENT {
-                    return hit;
-                }
-                let buttons_left = rc.right - (3.0 * 44.0) as i32;
-                if point.y < 44 && point.x < buttons_left {
-                    return HTCAPTION;
-                }
-                HTCLIENT
+                window_hit_test(point, rc, gui::dpi_of(self.hwnd))
             }
             WM_GETMINMAXINFO => {
                 let info = l as *mut MINMAXINFO;
@@ -1637,6 +1614,55 @@ fn maximized_bounds(monitor: RECT, work: RECT) -> (POINT, POINT) {
     )
 }
 
+/// Pure `WM_NCHITTEST` decision for the custom-chrome window.
+///
+/// `point` / `rc` are client coordinates and the client rectangle in physical
+/// pixels; `dpi` is the window DPI (96 = 100%). The title bar geometry is
+/// defined in DIP and converted here, so clicks on the window buttons are
+/// always HTCLIENT at every scaling. Button zones take priority over both the
+/// resize-border strips (top/right edge) and the caption drag zone; previously
+/// the physical-pixel hit test left part of each button as HTCAPTION/HTTOP/
+/// HTRIGHT, so clicks there did nothing (or dragged/resized the window).
+fn window_hit_test(point: POINT, rc: RECT, dpi: u32) -> LRESULT {
+    let scale = dpi.max(96) as f32 / 96.0;
+    let width_dip = rc.width() as f32 / scale;
+    let height_dip = rc.height() as f32 / scale;
+    let x_dip = point.x as f32 / scale;
+    let y_dip = point.y as f32 / scale;
+
+    // 1. Window buttons win: they are real client-area buttons.
+    if let TitleHit::Button(_) = title_bar_hit(width_dip, height_dip, x_dip, y_dip) {
+        return HTCLIENT;
+    }
+
+    // 2. Resize borders (6 DIP, expressed in physical pixels).
+    let border = (6.0 * scale).round().max(1.0) as i32;
+    let at_left = point.x < border;
+    let at_right = point.x >= rc.right - border;
+    let at_top = point.y < border;
+    let at_bottom = point.y >= rc.bottom - border;
+    let hit = match (at_left, at_right, at_top, at_bottom) {
+        (true, _, true, _) => HTTOPLEFT,
+        (_, true, true, _) => HTTOPRIGHT,
+        (true, _, _, true) => HTBOTTOMLEFT,
+        (_, true, _, true) => HTBOTTOMRIGHT,
+        (true, false, false, false) => HTLEFT,
+        (false, true, false, false) => HTRIGHT,
+        (false, false, true, false) => HTTOP,
+        (false, false, false, true) => HTBOTTOM,
+        _ => HTCLIENT,
+    };
+    if hit != HTCLIENT {
+        return hit;
+    }
+
+    // 3. The empty part of the title bar drags the window.
+    if let TitleHit::Caption = title_bar_hit(width_dip, height_dip, x_dip, y_dip) {
+        return HTCAPTION;
+    }
+    HTCLIENT
+}
+
 fn fmt_temp(t: Option<i32>) -> String {
     t.map(|v| v.to_string()).unwrap_or_else(|| "--".into())
 }
@@ -1652,6 +1678,7 @@ fn _unused(_: ChannelHealth) {}
 #[cfg(test)]
 mod geometry_tests {
     use super::{covers_work_area, maximized_bounds, plausible_geometry, RECT};
+    use tccg15_win::types::POINT;
 
     #[test]
     fn only_snaps_client_to_work_area_when_the_proposed_rect_really_covers_it() {
@@ -1679,6 +1706,54 @@ mod geometry_tests {
         let (pos, size) = maximized_bounds(monitor, RECT::new(0, 40, 1920, 1080));
         assert_eq!((pos.x, pos.y), (0, 40));
         assert_eq!((size.x, size.y), (1920, 1040));
+    }
+
+    #[test]
+    fn window_buttons_are_clickable_at_125_percent_dpi() {
+        use super::window_hit_test;
+        use tccg15_win::types::{HTCAPTION, HTCLIENT, HTLEFT, HTTOP};
+        // 960×640 DIP client at 125% → 1200×800 physical pixels.
+        let rc = RECT::new(0, 0, 1200, 800);
+        let dpi = 120u32;
+        // Old code computed buttons_left = 1200 - 3*44 = 1068 physical, so this
+        // point in the left half of the Minimize button became HTCAPTION.
+        let x = (830.0f32 * 1.25) as i32;
+        assert_eq!(window_hit_test(POINT { x, y: 12 }, rc, dpi), HTCLIENT);
+        // The top few physical pixels of a button used to be HTTOP.
+        assert_eq!(window_hit_test(POINT { x: 1150, y: 2 }, rc, dpi), HTCLIENT);
+        // The right few physical pixels of Close used to be HTRIGHT.
+        assert_eq!(window_hit_test(POINT { x: 1197, y: 30 }, rc, dpi), HTCLIENT);
+        // Centers of minimize / maximize / close.
+        for xdip in [845.0f32, 891.0, 937.0] {
+            assert_eq!(
+                window_hit_test(POINT { x: (xdip * 1.25) as i32, y: 27 }, rc, dpi),
+                HTCLIENT,
+                "button centre {xdip} DIP"
+            );
+        }
+        // Caption still drags; below the title bar is normal client area.
+        assert_eq!(window_hit_test(POINT { x: 150, y: 20 }, rc, dpi), HTCAPTION);
+        assert_eq!(window_hit_test(POINT { x: 150, y: 70 }, rc, dpi), HTCLIENT);
+        // Resize borders away from buttons still work.
+        assert_eq!(window_hit_test(POINT { x: 1, y: 300 }, rc, dpi), HTLEFT);
+        assert_eq!(window_hit_test(POINT { x: 150, y: 1 }, rc, dpi), HTTOP);
+    }
+
+    #[test]
+    fn title_bar_geometry_is_dip_consistent_at_96_and_150_percent() {
+        use super::window_hit_test;
+        use tccg15_win::types::{HTCAPTION, HTCLIENT};
+        // 96 DPI: 1 physical px == 1 DIP. Caption ends where buttons begin.
+        let rc = RECT::new(0, 0, 960, 640);
+        assert_eq!(window_hit_test(POINT { x: 821, y: 10 }, rc, 96), HTCAPTION);
+        assert_eq!(window_hit_test(POINT { x: 822, y: 10 }, rc, 96), HTCLIENT);
+        assert_eq!(window_hit_test(POINT { x: 900, y: 44 }, rc, 96), HTCLIENT);
+        // 150 DPI: 960 DIP → 1440 physical px; title bar 44 DIP → 66 px.
+        let rc = RECT::new(0, 0, 1440, 960);
+        assert_eq!(window_hit_test(POINT { x: 150, y: 60 }, rc, 144), HTCAPTION);
+        assert_eq!(window_hit_test(POINT { x: 150, y: 70 }, rc, 144), HTCLIENT);
+        // Left half of Minimize at 150% is still a button.
+        assert_eq!(window_hit_test(POINT { x: 1250, y: 30 }, rc, 144), HTCLIENT);
     }
 
     #[test]

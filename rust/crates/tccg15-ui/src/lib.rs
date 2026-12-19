@@ -9,4 +9,6 @@ pub mod theme;
 pub mod ui;
 
 pub use theme::Theme;
-pub use ui::{Action, HistoryRange, Page, Ui};
+pub use ui::{
+    title_bar_hit, Action, HistoryRange, Page, TitleHit, Ui, WINDOW_BUTTON_COUNT, WINDOW_BUTTON_W,
+};

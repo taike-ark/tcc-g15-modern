@@ -20,6 +20,44 @@ use crate::theme::{resolve, Theme, FS_CAPTION, FS_H1, W_BODY, W_MEDIUM, W_SEMI};
 
 pub const RAIL_W: f32 = 78.0;
 pub const TITLE_H: f32 = 44.0;
+/// Width (DIP) of each of the three custom window buttons.
+pub const WINDOW_BUTTON_W: f32 = 46.0;
+pub const WINDOW_BUTTON_COUNT: usize = 3;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TitleHit {
+    Button(usize),
+    Caption,
+    None,
+}
+
+/// Classify a point (client coordinates, DIP) in the custom title bar.
+///
+/// This is the single source of truth shared by the renderer's hit rects and
+/// the host's `WM_NCHITTEST`: button zones must always win over the caption
+/// and resize-border zones. Otherwise a click on a window button is turned
+/// into a caption drag or an edge resize and never reaches the client — the
+/// "minimize/maximize/close sometimes do nothing" bug, which was worst at
+/// 125% / 150% DPI because the old hit test mixed physical pixels with DIP.
+pub fn title_bar_hit(width: f32, height: f32, x: f32, y: f32) -> TitleHit {
+    if width <= 0.0 || height <= 0.0 || x < 0.0 || x >= width || y < 0.0 || y >= height {
+        return TitleHit::None;
+    }
+    if y >= TITLE_H {
+        return TitleHit::None;
+    }
+    let buttons_left = width - WINDOW_BUTTON_W * WINDOW_BUTTON_COUNT as f32;
+    if x >= buttons_left {
+        let index = ((x - buttons_left) / WINDOW_BUTTON_W) as usize;
+        return if index < WINDOW_BUTTON_COUNT {
+            TitleHit::Button(index)
+        } else {
+            TitleHit::None
+        };
+    }
+    TitleHit::Caption
+}
+
 pub const STATUS_H: f32 = 28.0;
 pub const PAD: f32 = 26.0;
 pub const GAP: f32 = 14.0;
@@ -540,7 +578,7 @@ impl Ui {
         let health = self.snapshot.health;
         let pill_w = 132.0;
         let pill = r(
-            self.width - 3.0 * 44.0 - pill_w - 18.0,
+            self.width - WINDOW_BUTTON_W * WINDOW_BUTTON_COUNT as f32 - pill_w - 18.0,
             11.0,
             pill_w,
             22.0,
@@ -559,39 +597,45 @@ impl Ui {
             p.text_secondary,
         );
 
-        // Window buttons.
-        for i in 0..3 {
-            let bx = self.width - 3.0 * 44.0 + i as f32 * 44.0;
-            let rect = r(bx, 0.0, 44.0, TITLE_H);
+        // Window buttons: three generous 46×44 DIP targets. `title_bar_hit`
+        // exposes exactly the same geometry to the host's WM_NCHITTEST.
+        for i in 0..WINDOW_BUTTON_COUNT {
+            let bx = self.width - WINDOW_BUTTON_W * WINDOW_BUTTON_COUNT as f32
+                + i as f32 * WINDOW_BUTTON_W;
+            let rect = r(bx, 0.0, WINDOW_BUTTON_W, TITLE_H);
             let action = match i {
                 0 => Action::Minimize,
                 1 => Action::Maximize,
                 _ => Action::Close,
             };
             let id = self.hit(rect, HitKind::Action(action));
-            let danger_hover = i == 2 && self.is_hover(id);
-            if danger_hover {
-                out.fill_rect(rect, p.danger);
-            } else if self.is_hover(id) {
-                out.fill_rect(rect, p.hover);
-            }
-            let color = if danger_hover { p.on_accent } else { p.text_secondary };
-            let cx = bx + 22.0;
+            let hovered = self.is_hover(id);
+            let danger_hover = i == 2 && hovered;
+            let color = if danger_hover {
+                out.fill_rr(rect.inflate(-2.0, -4.0), 8.0, p.danger);
+                p.on_accent
+            } else if hovered {
+                out.fill_rr(rect.inflate(-2.0, -4.0), 8.0, p.hover);
+                p.text
+            } else {
+                p.text_secondary
+            };
+            let cx = bx + WINDOW_BUTTON_W * 0.5;
             let cy = TITLE_H * 0.5;
             match i {
-                0 => out.line(cx - 5.0, cy + 3.0, cx + 5.0, cy + 3.0, 1.3, color),
+                0 => out.line(cx - 5.5, cy + 4.0, cx + 5.5, cy + 4.0, 1.4, color),
                 1 => {
                     if self.maximized {
-                        // restore icon
-                        out.stroke_rr(r(cx - 4.5, cy - 4.5, 7.5, 7.5), 1.0, 1.1, color);
-                        out.stroke_rr(r(cx - 1.5, cy - 1.5, 7.5, 7.5), 1.0, 1.1, color);
+                        // Restore icon: two overlapping frames.
+                        out.stroke_rr(r(cx - 2.0, cy - 5.5, 7.5, 7.5), 1.6, 1.2, color);
+                        out.stroke_rr(r(cx - 4.5, cy - 3.0, 7.5, 7.5), 1.6, 1.2, color);
                     } else {
-                        out.stroke_rr(r(cx - 5.0, cy - 5.0, 10.0, 10.0), 1.0, 1.1, color);
+                        out.stroke_rr(r(cx - 5.0, cy - 5.0, 10.0, 10.0), 1.6, 1.2, color);
                     }
                 }
                 _ => {
-                    out.line(cx - 5.0, cy - 5.0, cx + 5.0, cy + 5.0, 1.3, color);
-                    out.line(cx + 5.0, cy - 5.0, cx - 5.0, cy + 5.0, 1.3, color);
+                    out.line(cx - 5.0, cy - 5.0, cx + 5.0, cy + 5.0, 1.4, color);
+                    out.line(cx + 5.0, cy - 5.0, cx - 5.0, cy + 5.0, 1.4, color);
                 }
             }
         }
@@ -1578,6 +1622,25 @@ mod tests {
         );
         assert_eq!(DiagWindow::OneMinute.window_ms(), 60_000);
         assert_eq!(DiagWindow::FifteenMinutes.window_ms(), 900_000);
+    }
+
+    #[test]
+    fn title_bar_hit_puts_buttons_before_caption_and_resize_zones() {
+        // 960 DIP wide window: buttons occupy [822, 960) × [0, 44).
+        assert_eq!(title_bar_hit(960.0, 640.0, 821.9, 10.0), TitleHit::Caption);
+        assert_eq!(title_bar_hit(960.0, 640.0, 822.0, 10.0), TitleHit::Button(0));
+        assert_eq!(title_bar_hit(960.0, 640.0, 867.9, 10.0), TitleHit::Button(0));
+        assert_eq!(title_bar_hit(960.0, 640.0, 868.0, 10.0), TitleHit::Button(1));
+        assert_eq!(title_bar_hit(960.0, 640.0, 914.0, 10.0), TitleHit::Button(2));
+        assert_eq!(title_bar_hit(960.0, 640.0, 959.9, 43.9), TitleHit::Button(2));
+        // Below the title bar is client area (page content).
+        assert_eq!(title_bar_hit(960.0, 640.0, 900.0, 44.0), TitleHit::None);
+        assert_eq!(title_bar_hit(960.0, 640.0, 100.0, 44.0), TitleHit::None);
+        // Top-left of the title bar is the caption drag zone.
+        assert_eq!(title_bar_hit(960.0, 640.0, 80.0, 10.0), TitleHit::Caption);
+        // Out-of-window points classify as None.
+        assert_eq!(title_bar_hit(960.0, 640.0, -1.0, 10.0), TitleHit::None);
+        assert_eq!(title_bar_hit(960.0, 640.0, 960.0, 10.0), TitleHit::None);
     }
 
     #[test]

@@ -55,7 +55,7 @@ cargo build --release
 .\target\release\tccg15.exe --simulate
 ```
 
-`--simulate` 使用模拟温度，不需要 Dell 硬件。当前主线测试：Rust **78/78** 通过；C# 审计版 **133/133** 通过。
+`--simulate` 使用模拟温度，不需要 Dell 硬件。当前主线测试：Rust **81/81** 通过；C# 审计版 **133/133** 通过。
 
 ## 旧版 C#
 
