@@ -33,7 +33,7 @@ Dell G15 的现代热控工具。托盘常驻、1 Hz 采样，通过 ACPI-WMI �
 - **失效保护**：温度阈值、持续/复位时长、传感器连续失败触发；命中强制 G 模式，降温恢复原模式。
 - **历史**：7200 点环形缓冲（2 h）、5m/30m/2h 视图、峰值保留降采样、CSV 导出。
 - **托盘与热键**：自绘托盘菜单、托盘图标采用 C# 版风格（大号 CPU 温度 + 底部模式色条；悬停提示保留 CPU/GPU 温度与 RPM/模式）、独立自启任务 `TCC-G15-Modern-Rust`、F17 默认热键。
-- **设置与诊断**：主题、采样周期、导入导出、管理员重启；风扇拓扑、通道自检、Markdown 报告。
+- **设置与诊断**：主题、采样周期、导入导出、管理员重启；只读诊断页（结论条、遥测快照卡、温度+转速双序列曲线 1/5/15 分钟窗口与事件标注、PASS/WARN/FAIL 分项自检与判据、事件日志、上下文、JSON 报告导出）；`--diagnostics` 仍可生成 Markdown 硬件自检报告。
 
 ## 文档
 
@@ -42,6 +42,7 @@ Dell G15 的现代热控工具。托盘常驻、1 Hz 采样，通过 ACPI-WMI �
 - [C# → Rust 功能对照](rust/docs/02-parity.md)
 - [性能记录](rust/docs/03-performance.md)
 - [验证记录](rust/docs/05-verification.md)
+- [只读诊断页](rust/docs/06-diagnostics.md)
 - [v3.0.1 发布说明](rust/docs/RELEASE_NOTES-v3.0.1.md)
 - [项目交接总结（含全部编号文档摘要）](docs/24-项目交接总结.md)
 
@@ -54,7 +55,7 @@ cargo build --release
 .\target\release\tccg15.exe --simulate
 ```
 
-`--simulate` 使用模拟温度，不需要 Dell 硬件。当前主线测试：Rust **65/65** 通过；C# 审计版 **133/133** 通过。
+`--simulate` 使用模拟温度，不需要 Dell 硬件。当前主线测试：Rust **74/74** 通过；C# 审计版 **133/133** 通过。
 
 ## 旧版 C#
 

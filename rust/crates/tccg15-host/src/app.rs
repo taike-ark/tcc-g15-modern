@@ -12,6 +12,7 @@ use tccg15_app::paths::DataPaths;
 use tccg15_app::perf::PerfMeter;
 use tccg15_app::session_marker::SessionMarker;
 use tccg15_app::store::SettingsStore;
+use tccg15_core::diagnostics::{build_report, DiagInput};
 use tccg15_core::history::{take_window, HistoryBuffer, HistorySample};
 use tccg15_core::model::ChannelHealth;
 use tccg15_core::protocol::ThermalMode;
@@ -359,6 +360,9 @@ impl Host {
         );
 
         self.refresh_history();
+        if self.ui.page == Page::Diagnostics {
+            self.refresh_diag_report();
+        }
         self.sync_tray_icon(false);
     }
 
@@ -376,9 +380,73 @@ impl Host {
         let windowed: Vec<HistorySample> = match page {
             Page::Overview => take_window(&raw, 300_000, 320),
             Page::History => take_window(&raw, range.window_ms(), 320),
+            // Diagnostics keeps raw samples (no peak downsampling): checks count
+            // missing readings and events, so every sample in the window matters.
+            Page::Diagnostics => {
+                take_window(&raw, self.ui.diag_window.window_ms(), 2400)
+            }
             _ => Vec::new(),
         };
         self.ui.history = windowed;
+    }
+
+    /// Build the read-only diagnostics report from the current snapshot and
+    /// history window. Pure computation: no hardware writes, no config writes.
+    fn refresh_diag_report(&mut self) {
+        let started = Instant::now();
+        let generated_at = time_label();
+        let report = {
+            let ui = &self.ui;
+            let input = DiagInput {
+                generated_at: &generated_at,
+                app_version: env!("CARGO_PKG_VERSION"),
+                eval_ms: 0,
+                device_name: &ui.diag.device_name,
+                bios: &ui.diag.bios,
+                backend: &ui.diag.backend,
+                gpu_source: ui.diag.gpu_source.as_deref(),
+                admin: ui.diag.admin,
+                simulated: ui.diag.simulated,
+                safe_mode: ui.diag.safe_mode,
+                hidden: self.hidden_state,
+                sample_period_ms: ui.settings.sample_period_ms.max(1) as u64,
+                stalled: ui.diag.stalled,
+                channel_error: ui.diag.channel_error.as_deref(),
+                stats: &ui.diag.stats,
+                fans: &ui.diag.fans,
+                settings: &ui.settings,
+                snapshot: ui.snapshot,
+                samples: &ui.history,
+                window: ui.diag_window,
+            };
+            build_report(&input)
+        };
+        let mut report = report;
+        report.eval_ms = started.elapsed().as_millis() as u64;
+        self.ui.diag_report = Some(report);
+    }
+
+    /// Save the self-contained diagnostics report as JSON. The report holds no
+    /// user paths or user names.
+    fn export_diagnostics(&mut self) {
+        let Some(report) = self.ui.diag_report.clone() else {
+            self.ui.set_toast("诊断报告尚未生成");
+            return;
+        };
+        let default_name = format!("tccg15-diagnostics-{}.json", stamp_for_file());
+        let Some(path) = sys::save_file_dialog(
+            self.hwnd,
+            "导出诊断报告",
+            &[("JSON 报告", "*.json"), ("所有文件", "*.*")],
+            "json",
+            &default_name,
+        ) else {
+            return;
+        };
+        match std::fs::write(&path, report.to_json()) {
+            Ok(()) => self.ui.set_toast(format!("已导出诊断报告 {}", path.display())),
+            Err(error) => self.ui.set_toast(format!("导出失败:{error}")),
+        }
     }
 
     fn sync_tray_icon(&mut self, force: bool) {
@@ -424,12 +492,13 @@ impl Host {
     // ------------------------------------------------------------------
     pub fn on_mouse_move(&mut self, x: f32, y: f32) {
         let before = self.ui.hover;
-        let history = self.ui.page == Page::History;
+        // These pages draw a live crosshair/tooltip that follows the pointer.
+        let live_hover = matches!(self.ui.page, Page::History | Page::Diagnostics);
         let actions = self.ui.on_mouse_move(x, y);
         let changed = self.ui.hover != before
             || !actions.is_empty()
             || self.ui.is_dragging()
-            || history;
+            || live_hover;
         self.handle_actions(actions);
         if changed {
             self.invalidate();
@@ -522,6 +591,9 @@ impl Host {
             match action {
                 Action::Navigate(_) => {
                     self.refresh_history();
+                    if self.ui.page == Page::Diagnostics {
+                        self.refresh_diag_report();
+                    }
                     self.invalidate();
                 }
                 Action::SetMode(mode) => {
@@ -660,11 +732,27 @@ impl Host {
                         }
                     }
                 }
-                Action::CopyReport => self.copy_report(),
-                Action::Refresh => {
-                    self.sync();
-                    self.ui.set_toast("已刷新");
+                Action::SetDiagWindow(window) => {
+                    self.ui.diag_window = window;
+                    self.refresh_history();
+                    self.refresh_diag_report();
+                    self.invalidate();
                 }
+                Action::RunDiagnostics => {
+                    self.refresh_history();
+                    self.refresh_diag_report();
+                    if let Some(report) = &self.ui.diag_report {
+                        self.ui.set_toast(format!(
+                            "诊断已更新:{} · {} 通过 / {} 警告 / {} 异常",
+                            report.verdict.label(),
+                            report.pass_count(),
+                            report.warn_count(),
+                            report.fail_count()
+                        ));
+                    }
+                    self.invalidate();
+                }
+                Action::ExportDiagnostics => self.export_diagnostics(),
                 Action::Minimize => unsafe {
                     tccg15_win::ffi::ShowWindow(self.hwnd, SW_MINIMIZE);
                 },
@@ -1107,49 +1195,6 @@ impl Host {
                 SW_SHOWNORMAL,
             );
         }
-    }
-
-    fn copy_report(&mut self) {
-        let snap = self.ui.snapshot;
-        let diag = &self.ui.diag;
-        let mut text = format!(
-            "# TCC-G15 Modern 运行报告\n\n- 时间:{}\n- 版本:{}\n- 设备:{}\n- BIOS:{}\n- 管理员:{}\n- 后端:{}\n- 通道:{}\n- GPU 温度源:{}\n- USTT:{}\n- 读取 / 写入 / 失败:{} / {} / {}\n- 采样:{} 次\n- 模式:{}\n- 失效保护:{}\n\n| fanId | 角色 | 依据 | 传感器 |\n|---|---|---|---|\n",
-            time_label(),
-            env!("CARGO_PKG_VERSION"),
-            diag.device_name,
-            diag.bios,
-            diag.admin,
-            diag.backend,
-            self.ui.theme.health_text(snap.health),
-            diag.gpu_source.clone().unwrap_or_else(|| "AWCC".into()),
-            match diag.ustt {
-                Some(true) => "可用(160)",
-                Some(false) => "不可用(退回 151)",
-                None => "未探测",
-            },
-            diag.stats.reads,
-            diag.stats.writes,
-            diag.stats.failures,
-            diag.tick_count,
-            snap.mode.display_name(),
-            self.ui.theme.fail_safe_text(snap.fail_safe),
-        );
-        for fan in &diag.fans {
-            text.push_str(&format!(
-                "| {}(0x{:X}) | {} | {} | [{}] |\n",
-                fan.fan_id,
-                fan.fan_id,
-                fan.role.name(),
-                fan.role_source.name(),
-                fan.sensor_ids
-                    .iter()
-                    .map(|s| s.to_string())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ));
-        }
-        crate::diagnostics::copy_text(&text);
-        self.ui.set_toast("报告已复制到剪贴板");
     }
 
     // ------------------------------------------------------------------

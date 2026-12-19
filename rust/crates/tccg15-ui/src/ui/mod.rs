@@ -6,6 +6,7 @@ pub mod widgets;
 use std::time::Instant;
 
 use tccg15_core::curve::CurvePoint;
+use tccg15_core::diagnostics::{DiagReport, DiagWindow};
 use tccg15_core::history::HistorySample;
 use tccg15_core::model::{
     AwccDeviceStats, FanDescriptor, FanRole, ThermalSnapshot,
@@ -63,7 +64,7 @@ impl Page {
             Page::Curve => "自定义温度到占空比的映射",
             Page::History => "最近两小时的分层趋势",
             Page::Settings => "阈值、采样、外观与系统集成",
-            Page::Diagnostics => "风扇拓扑、通道自检与报告",
+            Page::Diagnostics => "只读自检、遥测证据与报告导出",
         }
     }
     pub fn all() -> [Page; 5] {
@@ -165,8 +166,9 @@ pub enum Action {
     ImportSettings,
     OpenDataDir,
     RestartAsAdmin,
-    CopyReport,
-    Refresh,
+    RunDiagnostics,
+    ExportDiagnostics,
+    SetDiagWindow(DiagWindow),
     Minimize,
     Maximize,
     Close,
@@ -231,6 +233,10 @@ pub struct Ui {
     /// this press; the node only follows the pointer past a small dead zone.
     curve_press: Option<(usize, f32, f32)>,
     pub show_custom_hint: bool,
+    /// Time window used by the read-only diagnostics page.
+    pub diag_window: DiagWindow,
+    /// Report produced by the host from the current snapshot/history window.
+    pub diag_report: Option<DiagReport>,
 }
 
 impl Ui {
@@ -270,6 +276,8 @@ impl Ui {
             drag_curve_node: None,
             curve_press: None,
             show_custom_hint: false,
+            diag_window: DiagWindow::default(),
+            diag_report: None,
         }
     }
 
@@ -293,6 +301,7 @@ impl Ui {
         match self.page {
             Page::Overview => 320,
             Page::History => self.range.required_samples(),
+            Page::Diagnostics => self.diag_window.required_samples(),
             _ => 0,
         }
     }
@@ -989,6 +998,11 @@ impl Ui {
                 self.range = range;
                 vec![Action::SetRange(range)]
             }
+            Action::SetDiagWindow(window) => {
+                self.diag_window = window;
+                self.scroll = 0.0;
+                vec![Action::SetDiagWindow(window)]
+            }
             Action::SetCurveEnabled(value) => {
                 self.curve_enabled = value;
                 self.settings.curve_enabled = value;
@@ -1538,6 +1552,31 @@ mod tests {
         assert!(ui.drag_curve_node.is_none());
         assert!(ui.active.is_none());
         assert_eq!(ui.settings.mode, ThermalMode::Balanced);
+    }
+
+    #[test]
+    fn diagnostics_window_drives_history_need_and_action() {
+        let mut ui = Ui::new(AppSettings::default(), false);
+        assert_eq!(ui.diag_window, DiagWindow::FiveMinutes);
+        // Overview asks for its 5-minute sparkline window.
+        assert_eq!(ui.history_need(), 320);
+        ui.enter_page(Page::Diagnostics);
+        assert_eq!(
+            ui.history_need(),
+            DiagWindow::FiveMinutes.required_samples()
+        );
+        let actions = ui.run_action(Action::SetDiagWindow(DiagWindow::FifteenMinutes));
+        assert_eq!(ui.diag_window, DiagWindow::FifteenMinutes);
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::SetDiagWindow(DiagWindow::FifteenMinutes)]
+        ));
+        assert_eq!(
+            ui.history_need(),
+            DiagWindow::FifteenMinutes.required_samples()
+        );
+        assert_eq!(DiagWindow::OneMinute.window_ms(), 60_000);
+        assert_eq!(DiagWindow::FifteenMinutes.window_ms(), 900_000);
     }
 
     #[test]

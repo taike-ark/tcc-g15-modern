@@ -1,12 +1,16 @@
 //! The five pages. All drawing is immediate mode; layout is deterministic.
 
+use tccg15_core::diagnostics::{
+    CheckStatus, DiagVerdict, DiagWindow, EventSeverity, CPU_DANGER_C, GPU_DANGER_C,
+};
+use tccg15_core::history::HistorySample;
 use tccg15_core::model::{ChannelHealth, FanRole};
 use tccg15_core::protocol::ThermalMode;
 use tccg15_core::settings::ThemePreference;
 
 use crate::render::{r, Rect, Renderer};
 use crate::theme::{
-    FS_CAPTION, FS_METRIC, W_BODY, W_MEDIUM, W_SEMI,
+    Color, FS_CAPTION, FS_METRIC, W_BODY, W_MEDIUM, W_SEMI,
 };
 
 use super::{
@@ -1094,134 +1098,513 @@ impl Ui {
         let p = self.theme.palette;
         out.push_clip(rect);
         let top = rect.top - self.scroll;
-        let col_w = (rect.width() - GAP) * 0.55;
-        let right_x = rect.left + col_w + GAP;
-
-        // Device card
-        let card = r(rect.left, top, col_w, 250.0);
-        self.card(out, card);
-        self.card_title(out, card, "设备与通道");
-        let rows = [
-            ("设备", self.diag.device_name.clone()),
-            ("BIOS", self.diag.bios.clone()),
-            ("后端", self.diag.backend.clone()),
-            ("GPU 温度源", self.diag.gpu_source.clone().unwrap_or_else(|| "AWCC".into())),
-            ("通道", self.theme.health_text(self.snapshot.health).to_string()),
-            ("USTT 平衡补丁", match self.diag.ustt { Some(true) => "可用(160)", Some(false) => "不可用(退回 151)", None => "未探测" }.to_string()),
-            ("读取 / 写入 / 失败", format!("{} / {} / {}", self.diag.stats.reads, self.diag.stats.writes, self.diag.stats.failures)),
-            ("已采样", format!("{} 次", self.diag.tick_count)),
-        ];
-        for (i, (label, value)) in rows.iter().enumerate() {
-            let y = card.top + 48.0 + i as f32 * 24.0;
-            out.text_left(label, card.left + 18.0, y, 130.0, 20.0, 10.5, W_BODY, p.text_tertiary);
-            out.text_right(value, card.left + 130.0, y, card.width() - 148.0, 20.0, 10.5, W_MEDIUM, p.text);
-        }
-        if let Some(error) = &self.diag.channel_error {
+        let full_w = rect.width();
+        let Some(report) = self.diag_report.clone() else {
+            let card = r(rect.left, top, full_w, 136.0);
+            self.card(out, card);
+            self.card_title(out, card, "诊断");
             out.text_left(
-                &format!("通道错误:{error}"),
+                "正在收集只读遥测…",
                 card.left + 18.0,
-                card.bottom - 42.0,
+                card.top + 52.0,
                 card.width() - 36.0,
-                30.0,
-                10.0,
-                W_BODY,
-                p.danger,
-            );
-        } else if let Some(error) = &self.diag.last_error {
-            out.text_left(
-                &format!("最后错误:{error}"),
-                card.left + 18.0,
-                card.bottom - 42.0,
-                card.width() - 36.0,
-                30.0,
-                10.0,
-                W_BODY,
-                p.warn,
-            );
-        }
-
-        // Fan table card
-        let table = r(rect.left, card.bottom + GAP, col_w, 230.0);
-        self.card(out, table);
-        self.card_title(out, table, "风扇拓扑");
-        out.text_left("#   fanId   角色    依据     传感器        RPM", table.left + 18.0, table.top + 46.0, table.width() - 36.0, 20.0, 9.5, W_MEDIUM, p.text_tertiary);
-        if self.diag.fans.is_empty() {
-            out.text_left(
-                "未发现风扇(非 Dell 机型或非管理员)。",
-                table.left + 18.0,
-                table.top + 76.0,
-                table.width() - 36.0,
-                20.0,
-                10.5,
+                24.0,
+                12.0,
                 W_BODY,
                 p.text_secondary,
             );
+            out.pop_clip();
+            self.scroll_max = 0.0;
+            return;
+        };
+
+        // ---- conclusion + metadata -------------------------------------
+        let mut y = top;
+        let card = r(rect.left, y, full_w, 112.0);
+        self.card(out, card);
+        let vcolor = match report.verdict {
+            DiagVerdict::Ok => p.ok,
+            DiagVerdict::Warning => p.warn,
+            DiagVerdict::Critical => p.danger,
+        };
+        out.fill_circle(card.left + 30.0, card.top + 31.0, 6.5, vcolor);
+        out.text_left(
+            report.verdict.label(),
+            card.left + 46.0,
+            card.top + 14.0,
+            92.0,
+            36.0,
+            24.0,
+            W_SEMI,
+            vcolor,
+        );
+        out.text_left(
+            &report.summary,
+            card.left + 152.0,
+            card.top + 21.0,
+            card.width() - 152.0 - 238.0,
+            24.0,
+            12.0,
+            W_MEDIUM,
+            p.text,
+        );
+        let export = r(card.right - 18.0 - 96.0, card.top + 16.0, 96.0, 30.0);
+        self.button(out, export, "导出报告", true, Action::ExportDiagnostics);
+        let rerun = r(export.left - 8.0 - 108.0, card.top + 16.0, 108.0, 30.0);
+        self.button(out, rerun, "重新运行诊断", false, Action::RunDiagnostics);
+        let median = if report.metrics.median_interval_ms > 0 {
+            report.metrics.median_interval_ms.to_string()
         } else {
-            for (i, fan) in self.diag.fans.iter().enumerate() {
-                let y = table.top + 72.0 + i as f32 * 26.0;
-                let rpm = if fan.role == FanRole::Cpu { self.snapshot.cpu_rpm } else if fan.role == FanRole::Gpu { self.snapshot.gpu_rpm } else { None };
+            "—".to_string()
+        };
+        out.text_left(
+            &format!(
+                "只读 · 窗口 {} · {} 个样本 · 配置周期 {} ms（中位 {} ms）· 计算耗时 {} ms · 生成于 {}",
+                report.window.label(),
+                report.metrics.sample_count,
+                report.sample_period_ms,
+                median,
+                report.eval_ms,
+                report.generated_at
+            ),
+            card.left + 18.0,
+            card.top + 76.0,
+            card.width() - 36.0,
+            18.0,
+            10.0,
+            W_BODY,
+            p.text_tertiary,
+        );
+        out.text_left(
+            &format!(
+                "{} · {} · 管理员 {} · 后端 {}{} · 当前 {} · 失效保护 {}",
+                report.device_name,
+                report.bios,
+                if report.admin { "是" } else { "否" },
+                report.backend,
+                if report.simulated { "（模拟）" } else { "" },
+                report.mode.display_name(),
+                report.fail_safe.label()
+            ),
+            card.left + 18.0,
+            card.top + 93.0,
+            card.width() - 36.0,
+            18.0,
+            10.0,
+            W_BODY,
+            p.text_tertiary,
+        );
+        y = card.bottom + 12.0;
+
+        // ---- telemetry snapshot cards ----------------------------------
+        let gap = 12.0;
+        let cw = (full_w - gap * 3.0) / 4.0;
+        let ch = 96.0;
+        let m = &report.metrics;
+        let snap = &report.snapshot;
+        let cards = [
+            r(rect.left, y, cw, ch),
+            r(rect.left + (cw + gap), y, cw, ch),
+            r(rect.left + (cw + gap) * 2.0, y, cw, ch),
+            r(rect.left + (cw + gap) * 3.0, y, cw, ch),
+        ];
+        for c in &cards {
+            self.card(out, *c);
+        }
+        let peak_lbl = |peak: Option<i32>, avg: Option<i32>, danger: i32| match (peak, avg) {
+            (Some(a), Some(b)) => format!("峰值 {a}℃ · 均 {b}℃ · 危险 {danger}℃"),
+            (Some(a), None) => format!("峰值 {a}℃ · 危险 {danger}℃"),
+            _ => "N/A（无读数）".to_string(),
+        };
+        out.text_left("CPU 封装温度", cards[0].left + 14.0, cards[0].top + 12.0, cw - 28.0, 18.0, 10.5, W_BODY, p.text_tertiary);
+        if let Some(t) = snap.cpu_c {
+            out.number(&t.to_string(), cards[0].left + 14.0, cards[0].top + 28.0, 92.0, 38.0, 28.0, p.text, 0);
+            out.text_left("°C", cards[0].left + 92.0, cards[0].top + 42.0, 34.0, 22.0, 11.0, W_MEDIUM, p.text_secondary);
+        } else {
+            out.number("N/A", cards[0].left + 14.0, cards[0].top + 28.0, 150.0, 38.0, 24.0, p.text_secondary, 0);
+        }
+        out.text_left(&peak_lbl(m.cpu_max, m.cpu_avg, CPU_DANGER_C), cards[0].left + 14.0, cards[0].top + 72.0, cw - 28.0, 18.0, 9.5, W_BODY, p.text_tertiary);
+
+        out.text_left("GPU 温度", cards[1].left + 14.0, cards[1].top + 12.0, cw - 28.0, 18.0, 10.5, W_BODY, p.text_tertiary);
+        if let Some(t) = snap.gpu_c {
+            out.number(&t.to_string(), cards[1].left + 14.0, cards[1].top + 28.0, 92.0, 38.0, 28.0, p.text, 0);
+            out.text_left("°C", cards[1].left + 92.0, cards[1].top + 42.0, 34.0, 22.0, 11.0, W_MEDIUM, p.text_secondary);
+        } else {
+            out.number("N/A", cards[1].left + 14.0, cards[1].top + 28.0, 150.0, 38.0, 24.0, p.text_secondary, 0);
+        }
+        out.text_left(&peak_lbl(m.gpu_max, m.gpu_avg, GPU_DANGER_C), cards[1].left + 14.0, cards[1].top + 72.0, cw - 28.0, 18.0, 9.5, W_BODY, p.text_tertiary);
+
+        let rpm_txt = |v: Option<u32>| v.map(|x| thousands(x)).unwrap_or_else(|| "N/A".into());
+        out.text_left("风扇实测转速 RPM · CPU / GPU", cards[2].left + 14.0, cards[2].top + 12.0, cw - 28.0, 18.0, 10.5, W_BODY, p.text_tertiary);
+        out.number(&format!("{} / {}", rpm_txt(snap.cpu_rpm), rpm_txt(snap.gpu_rpm)), cards[2].left + 14.0, cards[2].top + 32.0, cw - 28.0, 34.0, 21.0, p.text, 0);
+        out.text_left(&format!("均 {} / {} · 缺失 {} / {}", rpm_txt(m.cpu_rpm_avg), rpm_txt(m.gpu_rpm_avg), m.cpu_rpm_missing, m.gpu_rpm_missing), cards[2].left + 14.0, cards[2].top + 72.0, cw - 28.0, 18.0, 9.5, W_BODY, p.text_tertiary);
+
+        out.text_left("PWM 占空比（CPU / GPU）", cards[3].left + 14.0, cards[3].top + 12.0, cw - 28.0, 18.0, 10.5, W_BODY, p.text_tertiary);
+        if report.mode == ThermalMode::Custom {
+            let duty = |v: Option<u32>| {
+                v.map(|x| format!("{}%", (x.min(255) * 100 + 127) / 255))
+                    .unwrap_or_else(|| "N/A".into())
+            };
+            out.number(&format!("{} / {}", duty(snap.cpu_fan_speed), duty(snap.gpu_fan_speed)), cards[3].left + 14.0, cards[3].top + 32.0, cw - 28.0, 34.0, 21.0, p.text, 0);
+            out.text_left("软件写入值 · 反馈占空比 N/A", cards[3].left + 14.0, cards[3].top + 72.0, cw - 28.0, 18.0, 9.0, W_BODY, p.text_tertiary);
+        } else {
+            out.text_left("固件控制", cards[3].left + 14.0, cards[3].top + 32.0, cw - 28.0, 34.0, 20.0, W_SEMI, p.text);
+            out.text_left("软件未下发 · 反馈占空比 N/A", cards[3].left + 14.0, cards[3].top + 72.0, cw - 28.0, 18.0, 9.0, W_BODY, p.text_tertiary);
+        }
+        y += ch + 12.0;
+
+        // ---- telemetry chart -------------------------------------------
+        let chart_h = 300.0;
+        let chart = r(rect.left, y, full_w, chart_h);
+        self.card(out, chart);
+        self.card_title(out, chart, "遥测曲线（温度 + 实测转速）");
+        let mut wx = chart.right - 18.0 - (3.0 * 58.0 + 2.0 * 5.0);
+        for w in DiagWindow::ALL {
+            let chip = r(wx, chart.top + 12.0, 58.0, 24.0);
+            self.chip(out, chip, w.label(), self.diag_window == w, Action::SetDiagWindow(w));
+            wx += 63.0;
+        }
+        let cpu_temp_color = self.theme.mode_color(ThermalMode::Balanced);
+        let gpu_temp_color = p.gmode;
+        let cpu_rpm_color = p.ok;
+        let gpu_rpm_color = p.custom;
+        let legend = [
+            ("CPU 温度", cpu_temp_color),
+            ("GPU 温度", gpu_temp_color),
+            ("CPU 转速", cpu_rpm_color),
+            ("GPU 转速", gpu_rpm_color),
+        ];
+        let mut lx = chart.left + 18.0;
+        for (label, color) in legend {
+            out.line(lx, chart.top + 52.0, lx + 12.0, chart.top + 52.0, 2.0, color);
+            out.text_left(label, lx + 16.0, chart.top + 42.0, 68.0, 18.0, 9.5, W_BODY, p.text_secondary);
+            lx += 86.0;
+        }
+        out.text_right(
+            "竖虚线 = 事件（详见下方事件日志）",
+            chart.left + chart.width() * 0.45,
+            chart.top + 42.0,
+            chart.width() * 0.55 - 18.0,
+            18.0,
+            9.0,
+            W_BODY,
+            p.text_tertiary,
+        );
+        let plot = r(chart.left + 50.0, chart.top + 68.0, chart.width() - 50.0 - 56.0, chart.height() - 68.0 - 32.0);
+        out.fill_rr(plot, 8.0, p.card_alt);
+        let samples = &report.telemetry;
+        if samples.len() < 2 {
+            out.text_center(
+                "窗口内采样点不足（至少需要 2 个样本）。",
+                plot.left,
+                plot.top,
+                plot.width(),
+                plot.height(),
+                11.5,
+                W_BODY,
+                p.text_tertiary,
+            );
+        } else {
+            let first = samples[0].at_ms;
+            let last = samples[samples.len() - 1].at_ms;
+            let span = last.saturating_sub(first).max(1) as f32;
+            let x_of = |t: u64| plot.left + (t.saturating_sub(first) as f32 / span) * plot.width();
+            let y_temp = |t: f32| plot.bottom - ((t.clamp(20.0, 100.0) - 20.0) / 80.0) * plot.height();
+            let rpm_peak = m.cpu_rpm_max.unwrap_or(0).max(m.gpu_rpm_max.unwrap_or(0));
+            let rpm_top = (((rpm_peak.max(1000) as f32) / 500.0).ceil() * 500.0).max(1000.0);
+            let y_rpm = |v: f32| plot.bottom - (v / rpm_top).clamp(0.0, 1.0) * plot.height();
+            for t in [40, 60, 80, 100] {
+                let gy = y_temp(t as f32);
+                out.line(plot.left + 6.0, gy, plot.right - 6.0, gy, 1.0, p.divider);
+                out.text_right(&format!("{t}°"), plot.left - 40.0, gy - 9.0, 34.0, 18.0, 9.0, W_BODY, p.text_tertiary);
+            }
+            for frac in [0.0f32, 0.5, 1.0] {
+                let gy = plot.bottom - frac * plot.height();
+                out.text_left(&format!("{}", (rpm_top * frac) as i32), plot.right + 6.0, gy - 9.0, 48.0, 18.0, 9.0, W_BODY, p.text_tertiary);
+            }
+            out.text_left(&format!("-{}", fmt_mmss(last.saturating_sub(first))), plot.left, plot.bottom + 5.0, 60.0, 18.0, 9.0, W_BODY, p.text_tertiary);
+            out.text_center(&format!("-{}", fmt_mmss(last.saturating_sub(first) / 2)), plot.left + plot.width() * 0.5 - 30.0, plot.bottom + 5.0, 60.0, 18.0, 9.0, W_BODY, p.text_tertiary);
+            out.text_right("现在", plot.right - 40.0, plot.bottom + 5.0, 40.0, 18.0, 9.0, W_BODY, p.text_tertiary);
+            for e in &report.events {
+                if e.at_ms < first || e.at_ms > last {
+                    continue;
+                }
+                if e.severity == EventSeverity::Info && e.kind != "mode" {
+                    continue;
+                }
+                let ex = x_of(e.at_ms);
+                let ec = match e.severity {
+                    EventSeverity::Critical => p.danger,
+                    EventSeverity::Warn => p.warn,
+                    EventSeverity::Info => p.text_tertiary,
+                };
+                out.dashed_line(ex, plot.top + 2.0, ex, plot.bottom - 2.0, 1.0, ec.with_alpha(0.45));
+                out.fill_circle(ex, plot.top + 5.0, 2.5, ec);
+            }
+            draw_diag_series(out, samples, &x_of, &y_rpm, |s| s.cpu_rpm.map(|v| v as f32), cpu_rpm_color, 1.4);
+            draw_diag_series(out, samples, &x_of, &y_rpm, |s| s.gpu_rpm.map(|v| v as f32), gpu_rpm_color, 1.4);
+            draw_diag_series(out, samples, &x_of, &y_temp, |s| s.cpu_c.map(|v| v as i32 as f32), cpu_temp_color, 2.2);
+            draw_diag_series(out, samples, &x_of, &y_temp, |s| s.gpu_c.map(|v| v as i32 as f32), gpu_temp_color, 2.0);
+            let inside = self.mouse.0 >= plot.left
+                && self.mouse.0 <= plot.right
+                && self.mouse.1 >= plot.top
+                && self.mouse.1 <= plot.bottom;
+            if inside {
+                let target = first as f32 + ((self.mouse.0 - plot.left) / plot.width()) * span;
+                let mut best = 0usize;
+                let mut best_d = f32::MAX;
+                for (i, s) in samples.iter().enumerate() {
+                    let d = (s.at_ms as f32 - target).abs();
+                    if d < best_d {
+                        best_d = d;
+                        best = i;
+                    }
+                }
+                let s = samples[best];
+                let hx = x_of(s.at_ms);
+                out.line(hx, plot.top, hx, plot.bottom, 1.0, p.text_tertiary.with_alpha(0.7));
+                if let Some(t) = s.cpu_c {
+                    out.fill_circle(hx, y_temp(t as i32 as f32), 3.2, cpu_temp_color);
+                }
+                if let Some(t) = s.gpu_c {
+                    out.fill_circle(hx, y_temp(t as i32 as f32), 3.2, gpu_temp_color);
+                }
+                if let Some(v) = s.cpu_rpm {
+                    out.fill_circle(hx, y_rpm(v as f32), 3.2, cpu_rpm_color);
+                }
+                if let Some(v) = s.gpu_rpm {
+                    out.fill_circle(hx, y_rpm(v as f32), 3.2, gpu_rpm_color);
+                }
+                let tw = 168.0;
+                let tip = r((hx + 10.0).min(plot.right - tw), plot.top + 6.0, tw, 74.0);
+                out.fill_rr(tip, 8.0, p.card);
+                out.stroke_rr(tip, 8.0, 1.0, p.stroke);
+                let off = s.at_ms as i64 - last as i64;
+                out.text_left(
+                    &format!("{} · {}", fmt_offset(off), s.mode.display_name()),
+                    tip.left + 9.0,
+                    tip.top + 5.0,
+                    tw - 16.0,
+                    18.0,
+                    9.5,
+                    W_MEDIUM,
+                    p.text,
+                );
                 out.text_left(
                     &format!(
-                        "{}   {}(0x{:X})   {}   {}   [{}]   {}",
-                        i + 1,
-                        fan.fan_id,
-                        fan.fan_id,
-                        fan.role.name(),
-                        fan.role_source.name(),
-                        fan.sensor_ids.iter().map(|s| s.to_string()).collect::<Vec<_>>().join(", "),
-                        fmt_rpm(rpm)
+                        "CPU {}℃ · {} RPM",
+                        fmt_temp(s.cpu_c.map(i32::from)),
+                        rpm_txt(s.cpu_rpm.map(|v| v as u32))
                     ),
-                    table.left + 18.0,
-                    y,
-                    table.width() - 36.0,
-                    22.0,
-                    10.0,
+                    tip.left + 9.0,
+                    tip.top + 24.0,
+                    tw - 16.0,
+                    18.0,
+                    9.5,
+                    W_BODY,
+                    p.text_secondary,
+                );
+                out.text_left(
+                    &format!(
+                        "GPU {}℃ · {} RPM",
+                        fmt_temp(s.gpu_c.map(i32::from)),
+                        rpm_txt(s.gpu_rpm.map(|v| v as u32))
+                    ),
+                    tip.left + 9.0,
+                    tip.top + 42.0,
+                    tw - 16.0,
+                    18.0,
+                    9.5,
                     W_BODY,
                     p.text_secondary,
                 );
             }
         }
-        self.button(out, r(table.left + 18.0, table.bottom - 48.0, 112.0, 30.0), "复制报告", true, Action::CopyReport);
-        self.button(out, r(table.left + 140.0, table.bottom - 48.0, 90.0, 30.0), "刷新", false, Action::Refresh);
+        y = chart.bottom + 12.0;
 
-        // Right column: health explanation
-        let right = r(right_x, top, rect.width() - col_w - GAP, rect.height() - 8.0);
-        self.card(out, right);
-        self.card_title(out, right, "架构说明");
-        let notes = [
-            "采样线程独占 COM;界面从不调用 WMI,驱动挂起也不会冻结窗口。",
-            "快照通过 seqlock 发布,1 Hz 读取零分配。",
-            "隐藏到托盘后采样放宽到 3 s;重新显示立即恢复。",
-            "曲线、失效保护与模式写入都在硬件线程串行执行。",
-            "风扇拓扑缓存使二次启动跳过 51 次扫描。",
-            "所有渲染按需触发,静止时不产生帧。",
-        ];
-        for (i, note) in notes.iter().enumerate() {
-            let y = right.top + 52.0 + i as f32 * 44.0;
-            out.fill_circle(right.left + 22.0, y + 8.0, 3.0, self.theme.mode_color(self.snapshot.mode));
+        // ---- itemised self-checks --------------------------------------
+        let row_h = 62.0;
+        let checks = &report.checks;
+        let checks_h = 46.0 + checks.len() as f32 * row_h + 10.0;
+        let cc = r(rect.left, y, full_w, checks_h);
+        self.card(out, cc);
+        self.card_title(out, cc, "分项自检");
+        out.text_right(
+            &format!(
+                "{} 通过 · {} 警告 · {} 异常 · {} 不适用",
+                report.pass_count(),
+                report.warn_count(),
+                report.fail_count(),
+                report.na_count()
+            ),
+            cc.right - 250.0,
+            cc.top + 13.0,
+            232.0,
+            22.0,
+            10.5,
+            W_BODY,
+            p.text_tertiary,
+        );
+        for (i, c) in checks.iter().enumerate() {
+            let ry = cc.top + 46.0 + i as f32 * row_h;
+            let col = diag_status_color(&self.theme, c.status);
+            let pill = r(cc.left + 18.0, ry, 62.0, 22.0);
+            if c.status == CheckStatus::NotApplicable {
+                out.fill_rr(pill, 6.0, p.card_alt);
+                out.stroke_rr(pill, 6.0, 1.0, p.stroke);
+            } else {
+                out.fill_rr(pill, 6.0, col.with_alpha(0.14));
+                out.stroke_rr(pill, 6.0, 1.0, col.with_alpha(0.4));
+            }
+            out.text(c.status.label(), pill, 10.0, W_SEMI, col, 2, false);
             out.text_left(
-                note,
-                right.left + 34.0,
-                y,
-                right.width() - 50.0,
-                34.0,
+                c.title,
+                pill.right + 12.0,
+                ry - 2.0,
+                cc.width() - 110.0,
+                24.0,
+                12.0,
+                W_SEMI,
+                if c.status == CheckStatus::NotApplicable { p.text_secondary } else { p.text },
+            );
+            out.text_left(
+                &c.measured,
+                pill.right + 12.0,
+                ry + 20.0,
+                cc.width() - 110.0,
+                18.0,
                 10.5,
                 W_BODY,
                 p.text_secondary,
             );
+            out.text_left(
+                &format!("判据：{}", c.criterion),
+                pill.right + 12.0,
+                ry + 37.0,
+                cc.width() - 110.0,
+                18.0,
+                9.5,
+                W_BODY,
+                p.text_tertiary,
+            );
+            if i + 1 < checks.len() {
+                out.line(cc.left + 18.0, ry + row_h - 4.0, cc.right - 18.0, ry + row_h - 4.0, 1.0, p.divider);
+            }
         }
-        out.text_left(
-            if self.diag.safe_mode { "安全模式:不会写硬件。" } else { "" },
-            right.left + 18.0,
-            right.bottom - 44.0,
-            right.width() - 36.0,
-            24.0,
-            10.5,
-            W_MEDIUM,
-            p.warn,
+        y = cc.bottom + 12.0;
+
+        // ---- events + context ------------------------------------------
+        let col_w = (full_w - GAP) * 0.5;
+        let side_h = 272.0;
+        let ev = r(rect.left, y, col_w, side_h);
+        let ctx = r(rect.left + col_w + GAP, y, col_w, side_h);
+        self.card(out, ev);
+        self.card(out, ctx);
+        self.card_title(out, ev, "事件日志");
+        out.text_right(
+            &format!("窗口内 {} 条", report.events.len()),
+            ev.left + 110.0,
+            ev.top + 13.0,
+            ev.width() - 128.0,
+            22.0,
+            10.0,
+            W_BODY,
+            p.text_tertiary,
         );
+        if report.events.is_empty() {
+            out.text_left(
+                "窗口内没有检测到事件。",
+                ev.left + 18.0,
+                ev.top + 54.0,
+                ev.width() - 36.0,
+                20.0,
+                10.5,
+                W_BODY,
+                p.text_tertiary,
+            );
+        } else {
+            let total = report.events.len();
+            let show = total.min(8);
+            for i in 0..show {
+                let e = &report.events[total - show + i];
+                let ry = ev.top + 46.0 + i as f32 * 24.0;
+                let color = match e.severity {
+                    EventSeverity::Info => p.text_secondary,
+                    EventSeverity::Warn => p.warn,
+                    EventSeverity::Critical => p.danger,
+                };
+                out.fill_circle(ev.left + 22.0, ry + 10.0, 3.0, color);
+                out.text_left(&fmt_offset(e.offset_ms), ev.left + 32.0, ry, 50.0, 20.0, 9.5, W_BODY, p.text_tertiary);
+                out.text_left(
+                    &clip_text(&e.detail, 34),
+                    ev.left + 86.0,
+                    ry,
+                    ev.width() - 104.0,
+                    20.0,
+                    10.0,
+                    W_BODY,
+                    if e.severity == EventSeverity::Info { p.text_secondary } else { p.text },
+                );
+            }
+            if total > show {
+                out.text_left(
+                    &format!("另有 {} 条较早事件未显示，导出报告包含全部。", total - show),
+                    ev.left + 18.0,
+                    ev.bottom - 26.0,
+                    ev.width() - 36.0,
+                    18.0,
+                    9.5,
+                    W_BODY,
+                    p.text_tertiary,
+                );
+            }
+        }
+
+        self.card_title(out, ctx, "上下文与可比性");
+        let fan_summary = if report.fans.is_empty() {
+            "未发现风扇".to_string()
+        } else {
+            report
+                .fans
+                .iter()
+                .map(|f| format!("fan{}({})", f.fan_id, f.role_label()))
+                .collect::<Vec<_>>()
+                .join(" · ")
+        };
+        let ctx_rows: [(&str, String); 11] = [
+            ("机型", report.device_name.clone()),
+            ("BIOS / EC", format!("{} / EC N/A", report.bios)),
+            ("当前模式", report.mode.display_name().to_string()),
+            ("生效曲线", report.curve_source.clone()),
+            ("失效保护 / 通道", format!("{} / {}", report.fail_safe.label(), report.health.label())),
+            ("GPU 温度源", report.gpu_source.clone().unwrap_or_else(|| "AWCC 回退".into())),
+            ("管理员 / 后端", format!("{} / {}{}", if report.admin { "是" } else { "否" }, report.backend, if report.simulated { "（模拟）" } else { "" })),
+            ("风扇拓扑", fan_summary),
+            ("采样", format!("配置 {} ms · 中位 {} ms · {} 样本", report.sample_period_ms, if report.metrics.median_interval_ms > 0 { report.metrics.median_interval_ms.to_string() } else { "—".into() }, report.metrics.sample_count)),
+            ("电源 / 环温", "N/A（未采集）".to_string()),
+            ("基线", "尚未建立".to_string()),
+        ];
+        for (i, (label, value)) in ctx_rows.iter().enumerate() {
+            let ry = ctx.top + 46.0 + i as f32 * 20.0;
+            out.text_left(label, ctx.left + 18.0, ry, 94.0, 18.0, 9.5, W_BODY, p.text_tertiary);
+            out.text_left(&clip_text(value, 40), ctx.left + 112.0, ry, ctx.width() - 130.0, 18.0, 9.5, W_BODY, p.text_secondary);
+        }
+        y = ev.bottom + 12.0;
+
+        // ---- limitations -----------------------------------------------
+        let foot_h = 34.0 + report.limitations.len() as f32 * 24.0 + 12.0;
+        let foot = r(rect.left, y, full_w, foot_h);
+        self.card(out, foot);
+        out.text_left("数据局限与可比性", foot.left + 18.0, foot.top + 10.0, foot.width() - 36.0, 20.0, 11.0, W_SEMI, p.text_secondary);
+        for (i, lim) in report.limitations.iter().enumerate() {
+            let ly = foot.top + 34.0 + i as f32 * 24.0;
+            out.fill_circle(foot.left + 22.0, ly + 9.0, 2.2, p.text_tertiary.with_alpha(0.8));
+            out.text_left(lim, foot.left + 32.0, ly, foot.width() - 50.0, 20.0, 9.5, W_BODY, p.text_tertiary);
+        }
+        y = foot.bottom;
+
         out.pop_clip();
-        self.scroll_max = 480.0_f32.max(0.0);
+        self.scroll_max = (y - rect.bottom).max(0.0);
     }
 }
 
@@ -1281,6 +1664,85 @@ pub(crate) fn curve_hit_rect(plot: Rect) -> Rect {
         plot.width() + 16.0,
         plot.height() + 24.0,
     )
+}
+
+// ---------------------------------------------------------------------------
+// Diagnostics helpers
+// ---------------------------------------------------------------------------
+
+fn diag_status_color(theme: &crate::theme::Theme, status: CheckStatus) -> Color {
+    let p = theme.palette;
+    match status {
+        CheckStatus::Pass => p.ok,
+        CheckStatus::Warn => p.warn,
+        CheckStatus::Fail => p.danger,
+        CheckStatus::NotApplicable => p.text_tertiary,
+    }
+}
+
+fn fmt_mmss(ms: u64) -> String {
+    let secs = ms / 1000;
+    format!("{}:{:02}", secs / 60, secs % 60)
+}
+
+fn fmt_offset(offset_ms: i64) -> String {
+    if offset_ms >= 0 {
+        "现在".to_string()
+    } else {
+        format!("-{}", fmt_mmss((-offset_ms) as u64))
+    }
+}
+
+fn clip_text(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        s.to_string()
+    } else {
+        let mut t: String = s.chars().take(max_chars.saturating_sub(1)).collect();
+        t.push('…');
+        t
+    }
+}
+
+/// Draw one telemetry series, splitting the polyline at missing values so a
+/// gap is shown as a gap instead of being interpolated across.
+#[allow(clippy::too_many_arguments)]
+fn draw_diag_series<FX, FY, FG>(
+    out: &mut Renderer,
+    samples: &[HistorySample],
+    x_of: &FX,
+    y_of: &FY,
+    get: FG,
+    color: Color,
+    width: f32,
+) where
+    FX: Fn(u64) -> f32,
+    FY: Fn(f32) -> f32,
+    FG: Fn(&HistorySample) -> Option<f32>,
+{
+    let mut seg: Vec<(f32, f32)> = Vec::new();
+    for s in samples {
+        match get(s) {
+            Some(v) => seg.push((x_of(s.at_ms), y_of(v))),
+            None => flush_diag_segment(out, &mut seg, color, width),
+        }
+    }
+    flush_diag_segment(out, &mut seg, color, width);
+}
+
+fn flush_diag_segment(
+    out: &mut Renderer,
+    seg: &mut Vec<(f32, f32)>,
+    color: Color,
+    width: f32,
+) {
+    if seg.len() >= 2 {
+        out.polyline(seg.as_slice(), width, color);
+    } else if seg.len() == 1 {
+        let (x, y) = seg[0];
+        // A single valid sample between two gaps is still evidence.
+        out.fill_circle(x, y, 2.0, color);
+    }
+    seg.clear();
 }
 
 #[cfg(test)]

@@ -6,6 +6,7 @@
 
 pub mod curve;
 pub mod devices;
+pub mod diagnostics;
 pub mod history;
 pub mod json;
 pub mod model;
