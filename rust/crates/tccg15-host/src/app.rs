@@ -779,8 +779,18 @@ impl Host {
         if self.ui.maximized {
             return;
         }
+        // A minimized window is parked at the iconic position (-32000-ish, or
+        // -25600 at 125% DPI). `WM_MOVE` fires for that move and `shutdown`
+        // saves again, so without this guard the bogus rectangle is persisted
+        // and the next launch has to throw it away and fall back to centered.
+        if unsafe { tccg15_win::ffi::IsIconic(self.hwnd) } != 0 {
+            return;
+        }
         let mut rect = RECT::default();
         if unsafe { tccg15_win::ffi::GetWindowRect(self.hwnd, &mut rect) } == 0 {
+            return;
+        }
+        if !plausible_geometry(rect.left, rect.top, rect.width(), rect.height()) {
             return;
         }
         let scale = gui::dpi_of(self.hwnd) as f32 / 96.0;
@@ -1422,6 +1432,15 @@ impl Host {
     }
 }
 
+/// Reject iconic / off-screen / collapsed rectangles before they reach
+/// `settings.json`. Real windows are at most a few thousand pixels wide.
+fn plausible_geometry(left: i32, top: i32, width: i32, height: i32) -> bool {
+    (-20_000..20_000).contains(&left)
+        && (-20_000..20_000).contains(&top)
+        && (200..=10_000).contains(&width)
+        && (200..=10_000).contains(&height)
+}
+
 fn fmt_temp(t: Option<i32>) -> String {
     t.map(|v| v.to_string()).unwrap_or_else(|| "--".into())
 }
@@ -1433,3 +1452,20 @@ fn settings_theme_dark(pref: ThemePreference) -> bool {
 
 #[allow(dead_code)]
 fn _unused(_: ChannelHealth) {}
+
+#[cfg(test)]
+mod geometry_tests {
+    use super::plausible_geometry;
+
+    #[test]
+    fn rejects_iconic_and_collapsed_window_rectangles() {
+        assert!(plausible_geometry(100, 80, 1120, 720));
+        // A monitor placed to the left of the primary is legitimate.
+        assert!(plausible_geometry(-1920, 0, 1440, 900));
+        // Minimized window saved at 125% DPI (iconic -32000 / 1.25).
+        assert!(!plausible_geometry(-25600, -25600, 960, 640));
+        assert!(!plausible_geometry(-32000, -32000, 160, 28));
+        assert!(!plausible_geometry(100, 100, 160, 28));
+        assert!(!plausible_geometry(100, 100, 0, 0));
+    }
+}
