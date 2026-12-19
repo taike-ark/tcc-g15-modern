@@ -81,13 +81,9 @@ impl FanCurve {
                 ));
             }
         }
-        let mut previous = i32::MIN;
-        for p in points {
-            if p.temp_c <= previous {
-                return Err("温度必须严格递增。".to_string());
-            }
-            previous = p.temp_c;
-        }
+        // Temperature order is deliberately not validated here. The editor
+        // preserves the user's point order, while `FanCurve::new` sorts and
+        // de-duplicates for interpolation so the hardware map stays defined.
         Ok(())
     }
 }
@@ -284,5 +280,23 @@ mod tests {
             FanCurve::validate(&[CurvePoint::new(10, 10), CurvePoint::new(40, 20)], 0, 255),
             Err("温度 10 ℃ 超出范围 20..105。".to_string())
         );
+    }
+
+    #[test]
+    fn validate_accepts_non_increasing_and_duplicate_temperatures() {
+        let pts = [
+            CurvePoint::new(70, 120),
+            CurvePoint::new(50, 20),
+            CurvePoint::new(70, 160),
+        ];
+        assert!(FanCurve::validate(&pts, 0, 255).is_ok());
+        // The engine curve is still a well-defined sorted function.
+        let curve = FanCurve::new("unordered", &pts);
+        assert_eq!(
+            curve.points,
+            vec![CurvePoint::new(50, 20), CurvePoint::new(70, 160)]
+        );
+        let ev = CurveEvaluator::new(curve, 0);
+        assert_eq!(ev.interpolate(60), 90);
     }
 }

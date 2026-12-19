@@ -3,7 +3,7 @@
 #![allow(dead_code)]
 
 use crate::com::wide;
-use crate::types::GUID;
+use crate::types::{GUID, HDC};
 use core::ffi::c_void;
 
 #[repr(C)]
@@ -37,6 +37,42 @@ extern "system" {
         encoder_params: *const c_void,
     ) -> u32;
     fn GdipDisposeImage(image: *mut c_void) -> u32;
+    fn GdipCreateFromHDC(hdc: HDC, graphics: *mut *mut c_void) -> u32;
+    fn GdipDeleteGraphics(graphics: *mut c_void) -> u32;
+    fn GdipSetTextRenderingHint(graphics: *mut c_void, hint: i32) -> u32;
+    fn GdipCreateFontFamilyFromName(
+        name: *const u16,
+        font_collection: *mut c_void,
+        family: *mut *mut c_void,
+    ) -> u32;
+    fn GdipDeleteFontFamily(family: *mut c_void) -> u32;
+    fn GdipCreateFont(
+        family: *mut c_void,
+        em_size: f32,
+        style: i32,
+        unit: i32,
+        font: *mut *mut c_void,
+    ) -> u32;
+    fn GdipDeleteFont(font: *mut c_void) -> u32;
+    fn GdipCreateStringFormat(
+        format_attributes: i32,
+        language: u16,
+        format: *mut *mut c_void,
+    ) -> u32;
+    fn GdipSetStringFormatAlign(format: *mut c_void, align: i32) -> u32;
+    fn GdipSetStringFormatLineAlign(format: *mut c_void, align: i32) -> u32;
+    fn GdipDeleteStringFormat(format: *mut c_void) -> u32;
+    fn GdipCreateSolidFill(color: u32, brush: *mut *mut c_void) -> u32;
+    fn GdipDeleteBrush(brush: *mut c_void) -> u32;
+    fn GdipDrawString(
+        graphics: *mut c_void,
+        string: *const u16,
+        length: i32,
+        font: *mut c_void,
+        layout_rect: *const RectF,
+        string_format: *mut c_void,
+        brush: *mut c_void,
+    ) -> u32;
 }
 
 const PIXEL_FORMAT_32BPP_ARGB: i32 = 0x0026_200A;
@@ -47,6 +83,91 @@ const PNG_ENCODER: GUID = GUID {
     data3: 0x11D3,
     data4: [0x9A, 0x73, 0x00, 0x00, 0xF8, 0x1E, 0xF3, 0x2E],
 };
+
+#[repr(C)]
+struct RectF {
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+}
+
+/// Draw one line with GDI+ (Segoe UI Bold, ClearTypeGridFit), matching the C#
+/// tray renderer. `layout` is in pixels relative to the HDC origin.
+pub fn draw_text_on_hdc(
+    hdc: HDC,
+    text: &str,
+    layout: (f32, f32, f32, f32),
+    em_size: f32,
+    rgb: [u8; 3],
+) -> bool {
+    let mut token: usize = 0;
+    let input = GdiplusStartupInput {
+        gdiplus_version: 1,
+        debug_event_callback: core::ptr::null(),
+        suppress_background_thread: 0,
+        suppress_external_codecs: 0,
+    };
+    let status = unsafe { GdiplusStartup(&mut token, &input, core::ptr::null_mut()) };
+    if status != 0 {
+        return false;
+    }
+    let mut ok = false;
+    unsafe {
+        let mut graphics: *mut c_void = core::ptr::null_mut();
+        if GdipCreateFromHDC(hdc, &mut graphics) == 0 && !graphics.is_null() {
+            // 5 = TextRenderingHintClearTypeGridFit, same as C#'s
+            // TextRenderingHint.ClearTypeGridFit.
+            GdipSetTextRenderingHint(graphics, 5);
+            let mut family: *mut c_void = core::ptr::null_mut();
+            let face = wide("Segoe UI");
+            if GdipCreateFontFamilyFromName(face.as_ptr(), core::ptr::null_mut(), &mut family) == 0
+                && !family.is_null()
+            {
+                let mut font: *mut c_void = core::ptr::null_mut();
+                // FontStyleBold = 1, UnitPixel = 2.
+                if GdipCreateFont(family, em_size, 1, 2, &mut font) == 0 && !font.is_null() {
+                    let mut format: *mut c_void = core::ptr::null_mut();
+                    if GdipCreateStringFormat(0, 0, &mut format) == 0 && !format.is_null() {
+                        // StringAlignmentCenter = 1 for both axes.
+                        GdipSetStringFormatAlign(format, 1);
+                        GdipSetStringFormatLineAlign(format, 1);
+                        let color = 0xFF00_0000
+                            | ((rgb[0] as u32) << 16)
+                            | ((rgb[1] as u32) << 8)
+                            | rgb[2] as u32;
+                        let mut brush: *mut c_void = core::ptr::null_mut();
+                        if GdipCreateSolidFill(color, &mut brush) == 0 && !brush.is_null() {
+                            let text_wide = wide(text);
+                            let rect = RectF {
+                                x: layout.0,
+                                y: layout.1,
+                                width: layout.2,
+                                height: layout.3,
+                            };
+                            ok = GdipDrawString(
+                                graphics,
+                                text_wide.as_ptr(),
+                                (text_wide.len().saturating_sub(1)) as i32,
+                                font,
+                                &rect,
+                                format,
+                                brush,
+                            ) == 0;
+                            GdipDeleteBrush(brush);
+                        }
+                        GdipDeleteStringFormat(format);
+                    }
+                    GdipDeleteFont(font);
+                }
+                GdipDeleteFontFamily(family);
+            }
+            GdipDeleteGraphics(graphics);
+        }
+        GdiplusShutdown(token);
+    }
+    ok
+}
 
 /// A single GDI+ lifetime shared by all screenshots in one process.
 pub struct Encoder {

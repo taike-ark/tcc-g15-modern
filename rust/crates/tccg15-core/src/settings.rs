@@ -362,25 +362,17 @@ fn normalize_curve(
             speed,
         });
     }
-    mapped.sort_by_key(|p| p.temp_c);
-    let mut dedup: Vec<CurvePointSetting> = Vec::with_capacity(mapped.len());
-    for p in mapped {
-        if let Some(last) = dedup.last_mut() {
-            if last.temp_c == p.temp_c {
-                *last = p;
-                continue;
-            }
-        }
-        dedup.push(p);
-    }
-    if dedup.len() < 2 {
+    // Keep the user's node order (non-increasing / duplicate temperatures are
+    // allowed). FanCurve::new sorts and de-duplicates only when building the
+    // engine curve, so editing and reloading preserve what was drawn.
+    if mapped.len() < 2 {
         issues.push(SettingsIssue::new(
             field,
             "曲线少于 2 个节点,已回退预设曲线。",
         ));
         return (Vec::new(), issues);
     }
-    (dedup, issues)
+    (mapped, issues)
 }
 
 // ---------------------------------------------------------------------------
@@ -799,6 +791,28 @@ mod tests {
         assert_eq!(r.settings.sample_period_ms, 500);
         assert_eq!(r.settings.mode, ThermalMode::Balanced);
         assert!(!r.issues.is_empty());
+    }
+
+    #[test]
+    fn normalize_preserves_non_increasing_curve_order_but_engine_sorts() {
+        let mut s = AppSettings::default();
+        s.cpu_curve = vec![
+            CurvePointSetting { temp_c: 70, speed: 150 },
+            CurvePointSetting { temp_c: 50, speed: 80 },
+            CurvePointSetting { temp_c: 90, speed: 200 },
+            CurvePointSetting { temp_c: 70, speed: 180 },
+        ];
+        let r = normalize(s);
+        let order: Vec<i32> = r.settings.cpu_curve.iter().map(|p| p.temp_c).collect();
+        assert_eq!(order, vec![70, 50, 90, 70]);
+
+        let engine = curve_for_role(&r.settings, FanRole::Cpu);
+        let sorted: Vec<i32> = engine.points.iter().map(|p| p.temp_c).collect();
+        assert_eq!(sorted, vec![50, 70, 90]);
+        // Later duplicate 70→180 wins after sorting.
+        assert_eq!(engine.points[1].speed, 180);
+        let ev = curve::CurveEvaluator::new(engine, 0);
+        assert_eq!(ev.interpolate(60), 130);
     }
 
     #[test]

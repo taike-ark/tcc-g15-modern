@@ -605,11 +605,13 @@ impl Ui {
         for point in &self.curve_points {
             let x = temp_to_x(plot, point.temp_c);
             let y = speed_to_y(plot, point.speed);
-            out.fill_circle(x, y, 6.0, p.card);
-            out.fill_circle(x, y, 4.5, self.theme.mode_color(self.snapshot.mode));
+            out.fill_circle(x, y, 7.0, p.card);
+            out.fill_circle(x, y, 5.0, self.theme.mode_color(self.snapshot.mode));
         }
-        // Editor hit area
-        self.hit(plot, HitKind::Curve);
+        // Editor hit area. Nodes sit on the plot edge at 0/100% speed, and
+        // their circles extend outside the plot; include that overhang so the
+        // top/bottom nodes are as easy to grab as nodes in the middle.
+        self.hit(curve_hit_rect(plot), HitKind::Curve);
     }
 
     // ------------------------------------------------------------------
@@ -1117,12 +1119,53 @@ fn curve_error(points: &[tccg15_core::settings::CurvePointSetting]) -> Option<St
     if points.len() < 2 {
         return Some("曲线至少需要 2 个节点。".to_string());
     }
-    let mut previous = i32::MIN;
-    for p in points {
-        if p.temp_c <= previous {
-            return Some("温度必须严格递增。".to_string());
-        }
-        previous = p.temp_c;
-    }
+    // Any node order is accepted. The editor keeps the user's order; the
+    // curve builder sorts/de-duplicates for interpolation.
     None
+}
+
+/// Mouse-down area for the curve editor. The top inset is 16 px so a node at
+/// 100% speed (centre on `plot.top`, circle/hit radius 20 px) can be grabbed
+/// above the plot without overlapping the header controls at its bottom.
+pub(crate) fn curve_hit_rect(plot: Rect) -> Rect {
+    r(
+        plot.left - 8.0,
+        plot.top - 16.0,
+        plot.width() + 16.0,
+        plot.height() + 24.0,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tccg15_core::settings::CurvePointSetting;
+
+    fn p(temp_c: i32, speed: i32) -> CurvePointSetting {
+        CurvePointSetting { temp_c, speed }
+    }
+
+    #[test]
+    fn unordered_and_duplicate_curves_are_accepted_and_evaluated_sorted() {
+        let unsorted = vec![p(70, 150), p(50, 80), p(90, 200)];
+        assert!(curve_error(&unsorted).is_none());
+        assert_eq!(evaluate_draft(&unsorted, Some(60)), Some(115));
+
+        // Duplicate temperatures are legal in the draft; the engine keeps the
+        // later duplicate after its temperature sort.
+        let duplicated = vec![p(70, 100), p(70, 200), p(90, 240)];
+        assert!(curve_error(&duplicated).is_none());
+        assert_eq!(evaluate_draft(&duplicated, Some(80)), Some(220));
+    }
+
+    #[test]
+    fn editor_hit_rect_includes_top_node_overhang() {
+        let plot = r(100.0, 100.0, 400.0, 300.0);
+        let hit = curve_hit_rect(plot);
+        // A click 10 px above a node at 100% speed used to miss the plot hit.
+        assert!(hit.contains(300.0, 90.0));
+        assert!(hit.contains(300.0, 100.0));
+        assert!(hit.contains(300.0, 407.0));
+        assert!(!hit.contains(300.0, 83.0));
+    }
 }

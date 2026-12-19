@@ -7,6 +7,13 @@ use core::ffi::c_void;
 #[link(name = "user32")]
 extern "system" {
     pub fn RegisterClassExW(lpWndClass: *const WNDCLASSEXW) -> ATOM;
+    pub fn DrawTextW(
+        hdc: HDC,
+        lpchText: LPCWSTR,
+        cchText: i32,
+        lprc: *mut RECT,
+        format: u32,
+    ) -> i32;
     pub fn UnregisterClassW(lpClassName: LPCWSTR, hInstance: HINSTANCE) -> BOOL;
     pub fn CreateWindowExW(
         dwExStyle: u32,

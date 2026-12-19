@@ -35,6 +35,12 @@ pub const WM_TRAY_CALLBACK: u32 = WM_APP + 2;
 pub const WM_SMOKE_QUIT: u32 = WM_APP + 3;
 pub const FLYOUT_CLASS: &str = "TccG15Flyout";
 const TRAY_ID: u32 = 1;
+const SWP_NOSIZE: u32 = 0x0001;
+const SWP_NOMOVE: u32 = 0x0002;
+const SWP_SHOWWINDOW: u32 = 0x0040;
+const NIN_SELECT: u32 = 0x0400;
+const NIN_KEYSELECT: u32 = 0x0401;
+const WM_CONTEXTMENU: u32 = 0x007B;
 
 pub fn time_label() -> String {
     tccg15_app::log::timestamp()
@@ -62,7 +68,7 @@ pub struct Host {
     tray: Option<TrayIcon>,
     tray_icons: TrayIcons,
     last_tip: String,
-    last_icon_key: (u32, i32, u8, bool),
+    last_icon_key: (u32, Option<i32>, u8, bool),
     hotkey: HotkeyService,
     marker: SessionMarker,
     perf: PerfMeter,
@@ -169,7 +175,7 @@ impl Host {
             tray: if added { Some(tray) } else { None },
             tray_icons: icons,
             last_tip: String::new(),
-            last_icon_key: (0, -999, 0, false),
+            last_icon_key: (0, None, 0, false),
             hotkey,
             marker,
             perf: PerfMeter::new(false, None),
@@ -399,29 +405,16 @@ impl Host {
         }
         let size = unsafe { tccg15_win::ffi::GetSystemMetrics(49) }.max(16) as u32;
         let dark = self.ui.theme.palette.dark;
-        let key = (
-            size,
-            snap.cpu_c.unwrap_or(-1),
-            snap.mode as u8,
-            dark,
-        );
-        let bucket = |t: Option<i32>| t.map(|v| (v / 5).clamp(-2, 24)).unwrap_or(-2);
-        let _ = key;
-        let cache_key = (
-            size,
-            bucket(snap.cpu_c),
-            snap.mode as u8,
-            dark,
-        );
-        let changed = force
-            || cache_key.0 != self.last_icon_key.0
-            || cache_key.1 != self.last_icon_key.1
-            || cache_key.2 != self.last_icon_key.2
-            || cache_key.3 != self.last_icon_key.3;
+        // Match the C# tray: the tile shows the exact CPU temperature (redraw
+        // on every 1-degree change, snapshot arrives at 1 Hz). Mode, theme and
+        // size changes redraw too. GPU/RPM stay in the independent tooltip.
+        let cache_key = (size, snap.cpu_c, snap.mode as u8, dark);
+        let changed = force || cache_key != self.last_icon_key;
         if changed {
             if let Some(icon) = self.tray_icons.icon(size, snap.cpu_c, snap.mode, dark) {
-                tray.set_icon(icon);
-                self.last_icon_key = cache_key;
+                if tray.set_icon(icon) {
+                    self.last_icon_key = cache_key;
+                }
             }
         }
     }
@@ -544,6 +537,21 @@ impl Host {
                 }
                 Action::OpenCustomCurve => {
                     self.ui.show_custom_hint = false;
+                    // Clicking "自定义" is a complete action: switch to Custom,
+                    // enable the curve, and seed the settings with the editor
+                    // draft so the engine starts following it immediately.
+                    self.ui.curve_enabled = true;
+                    self.settings.curve_enabled = true;
+                    let points = self.ui.curve_points.clone();
+                    match self.ui.curve_role {
+                        tccg15_core::model::FanRole::Gpu => self.settings.gpu_curve = points,
+                        _ => self.settings.cpu_curve = points,
+                    }
+                    self.apply_settings_to_engine();
+                    self.save_settings();
+                    if self.settings.mode != ThermalMode::Custom {
+                        self.handle_actions(vec![Action::SetMode(ThermalMode::Custom)]);
+                    }
                 }
                 Action::SetTheme(pref) => {
                     self.settings.theme = pref;
@@ -699,9 +707,31 @@ impl Host {
     // Window lifecycle
     // ------------------------------------------------------------------
     pub fn show_window(&mut self, page: Option<Page>) {
+        let hwnd = self.hwnd;
         unsafe {
-            tccg15_win::ffi::ShowWindow(self.hwnd, SW_RESTORE);
-            tccg15_win::ffi::SetForegroundWindow(self.hwnd);
+            tccg15_win::ffi::ShowWindow(hwnd, SW_RESTORE);
+            // The shell owns the foreground when a tray icon is clicked, so
+            // SetForegroundWindow alone can be denied. A short topmost flip
+            // brings the restored window to the front reliably.
+            tccg15_win::ffi::SetWindowPos(
+                hwnd,
+                (-1isize) as HWND,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW,
+            );
+            tccg15_win::ffi::SetWindowPos(
+                hwnd,
+                (-2isize) as HWND,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOMOVE,
+            );
+            tccg15_win::ffi::SetForegroundWindow(hwnd);
         }
         self.hide_flyout();
         if let Some(engine) = &self.engine {
@@ -733,15 +763,6 @@ impl Host {
         }
         self.hidden_state = true;
         self.log.info("主窗口已隐藏到托盘,采样放宽到 3 s。");
-    }
-
-    pub fn toggle_window(&mut self) {
-        let visible = unsafe { tccg15_win::ffi::IsWindowVisible(self.hwnd) } != 0;
-        if visible {
-            self.hide_to_tray();
-        } else {
-            self.show_window(None);
-        }
     }
 
     pub fn on_close(&mut self) -> bool {
@@ -834,8 +855,10 @@ impl Host {
     // ------------------------------------------------------------------
     pub fn on_tray_event(&mut self, event: u32, x: i32, y: i32) {
         match event {
-            WM_LBUTTONUP => {
-                self.toggle_window();
+            WM_LBUTTONUP | NIN_SELECT | NIN_KEYSELECT => {
+                // A tray click is a show/activate request, never a hide. This
+                // also makes the trailing WM_LBUTTONUP of a double-click safe.
+                self.show_window(None);
             }
             WM_LBUTTONDBLCLK => {
                 self.show_window(Some(Page::Overview));
@@ -850,7 +873,7 @@ impl Host {
                 self.handle_actions(vec![Action::SetMode(next)]);
                 self.ui.set_toast(format!("已切换到 {}", next.display_name()));
             }
-            WM_RBUTTONUP => {
+            WM_RBUTTONUP | WM_CONTEXTMENU => {
                 self.show_flyout(x, y);
             }
             _ => {}

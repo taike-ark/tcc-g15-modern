@@ -22,6 +22,8 @@ pub const TITLE_H: f32 = 44.0;
 pub const STATUS_H: f32 = 28.0;
 pub const PAD: f32 = 26.0;
 pub const GAP: f32 = 14.0;
+/// Generous hit radius for curve nodes (the drawn node is only ~7 px).
+const CURVE_NODE_HIT_RADIUS: f32 = 20.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -302,18 +304,20 @@ impl Ui {
             _ => &self.settings.cpu_curve,
         };
         if points.len() >= 2 {
+            // Preserve the user's order: non-increasing and duplicate
+            // temperatures are editable and survive reload.
             self.curve_points = points.clone();
-        } else {
-            let preset = tccg15_core::curve::preset(&self.settings.curve_preset);
-            self.curve_points = preset
-                .points
-                .iter()
-                .map(|p| CurvePointSetting {
-                    temp_c: p.temp_c,
-                    speed: p.speed,
-                })
-                .collect();
+            return;
         }
+        let preset = tccg15_core::curve::preset(&self.settings.curve_preset);
+        self.curve_points = preset
+            .points
+            .iter()
+            .map(|p| CurvePointSetting {
+                temp_c: p.temp_c,
+                speed: p.speed,
+            })
+            .collect();
     }
 
     pub fn apply_curve_draft(&mut self) -> Vec<Action> {
@@ -754,7 +758,10 @@ impl Ui {
                 }
                 HitKind::Curve => {
                     if let Some(index) = self.drag_curve_node {
-                        self.drag_curve(index, x, y);
+                        if self.drag_curve(index, x, y) {
+                            self.sync_curve_draft();
+                            actions.push(Action::SettingsLive(Box::new(self.settings.clone())));
+                        }
                     }
                 }
                 _ => {}
@@ -834,6 +841,7 @@ impl Ui {
             if let Some(index) = self.curve_hit(x, y, false) {
                 if self.curve_points.len() > 2 {
                     self.curve_points.remove(index);
+                    self.sync_curve_draft();
                     actions.push(Action::SettingsLive(Box::new(self.settings.clone())));
                 }
             }
@@ -898,7 +906,13 @@ impl Ui {
                 self.page = Page::Curve;
                 self.show_custom_hint = true;
                 self.load_curve_draft();
-                vec![Action::OpenCustomCurve]
+                self.curve_enabled = true;
+                self.settings.curve_enabled = true;
+                self.sync_curve_draft();
+                vec![
+                    Action::OpenCustomCurve,
+                    Action::SettingsLive(Box::new(self.settings.clone())),
+                ]
             }
             Action::SetTheme(pref) => {
                 self.settings.theme = pref;
@@ -924,7 +938,11 @@ impl Ui {
                         speed: p.speed,
                     })
                     .collect();
-                vec![Action::LoadPreset { role, name }]
+                self.sync_curve_draft();
+                vec![
+                    Action::LoadPreset { role, name },
+                    Action::SettingsLive(Box::new(self.settings.clone())),
+                ]
             }
             Action::SetRange(range) => {
                 self.range = range;
@@ -971,6 +989,17 @@ impl Ui {
     // Curve editing helpers
     // ------------------------------------------------------------------
 
+    /// Copy the editable draft into the settings object immediately. The host
+    /// forwards SettingsLive to the engine, so the fan follows the edited curve
+    /// without waiting for the "应用曲线" button.
+    fn sync_curve_draft(&mut self) {
+        let points = self.curve_points.clone();
+        match self.curve_role {
+            FanRole::Gpu => self.settings.gpu_curve = points,
+            _ => self.settings.cpu_curve = points,
+        }
+    }
+
     fn curve_plot(&self) -> crate::render::Rect {
         let page = self.page_rect();
         let left_w = page.width() * 0.62 - GAP;
@@ -984,7 +1013,7 @@ impl Ui {
             let px = temp_to_x(plot, p.temp_c);
             let py = speed_to_y(plot, p.speed);
             let d = ((px - x).powi(2) + (py - y).powi(2)).sqrt();
-            if d < 12.0 && nearest.map(|(_, best)| d < best).unwrap_or(true) {
+            if d < CURVE_NODE_HIT_RADIUS && nearest.map(|(_, best)| d < best).unwrap_or(true) {
                 nearest = Some((i, d));
             }
         }
@@ -998,41 +1027,31 @@ impl Ui {
             let speed = speed.clamp(0, 100);
             let firmware = (speed as f32 * 255.0 / 100.0).round() as i32;
             let mut points = self.curve_points.clone();
+            let index = points.len();
             points.push(CurvePointSetting {
                 temp_c: temp,
                 speed: firmware,
             });
-            points.sort_by_key(|p| p.temp_c);
             self.curve_points = points;
-            return self
-                .curve_points
-                .iter()
-                .position(|p| p.temp_c == temp);
+            self.sync_curve_draft();
+            return Some(index);
         }
         None
     }
 
-    fn drag_curve(&mut self, index: usize, x: f32, y: f32) {
+    fn drag_curve(&mut self, index: usize, x: f32, y: f32) -> bool {
         let plot = self.curve_plot();
         let temp = (x_to_temp(plot, x) / 5.0).round() as i32 * 5;
         let speed = (y_to_speed(plot, y) / 5.0).round() as i32 * 5;
         let firmware = (speed.clamp(0, 100) as f32 * 255.0 / 100.0).round() as i32;
         let temp = temp.clamp(35, 100);
-        let lo = if index > 0 {
-            self.curve_points[index - 1].temp_c + 5
-        } else {
-            35
+        let Some(point) = self.curve_points.get_mut(index) else {
+            return false;
         };
-        let hi = if index + 1 < self.curve_points.len() {
-            self.curve_points[index + 1].temp_c - 5
-        } else {
-            100
-        };
-        let temp = temp.clamp(lo.min(100), hi.max(35));
-        if let Some(point) = self.curve_points.get_mut(index) {
-            point.speed = firmware;
-            point.temp_c = temp;
-        }
+        let changed = point.speed != firmware || point.temp_c != temp;
+        point.speed = firmware;
+        point.temp_c = temp;
+        changed
     }
 
     pub(crate) fn page_rect(&self) -> crate::render::Rect {
@@ -1105,5 +1124,70 @@ fn curve_point_from(p: &CurvePoint) -> CurvePointSetting {
     CurvePointSetting {
         temp_c: p.temp_c,
         speed: p.speed,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn curve_node_hit_area_is_generous() {
+        let mut ui = Ui::new(AppSettings::default(), false);
+        ui.width = 1000.0;
+        ui.height = 700.0;
+        ui.page = Page::Curve;
+        ui.curve_points = vec![CurvePointSetting {
+            temp_c: 70,
+            speed: 150,
+        }];
+        let plot = ui.curve_plot();
+        let x = temp_to_x(plot, 70);
+        let y = speed_to_y(plot, 150);
+        // The old 12 px radius missed this; the new 20 px radius catches it.
+        assert_eq!(ui.curve_hit(x + 18.0, y, false), Some(0));
+        assert_eq!(ui.curve_hit(x + 22.0, y, false), None);
+    }
+
+    #[test]
+    fn dragging_curve_updates_settings_live() {
+        let mut ui = Ui::new(AppSettings::default(), false);
+        ui.width = 1000.0;
+        ui.height = 700.0;
+        ui.page = Page::Curve;
+        ui.curve_points = vec![CurvePointSetting {
+            temp_c: 70,
+            speed: 150,
+        }];
+        ui.settings.cpu_curve = ui.curve_points.clone();
+        ui.curve_enabled = true;
+        ui.settings.curve_enabled = true;
+        let plot = ui.curve_plot();
+        let x = temp_to_x(plot, 60);
+        let y = speed_to_y(plot, 128);
+        ui.active = Some((99, HitKind::Curve, 0.0));
+        ui.drag_curve_node = Some(0);
+        let actions = ui.on_mouse_move(x, y);
+        assert!(actions
+            .iter()
+            .any(|a| matches!(a, Action::SettingsLive(_))));
+        assert_eq!(ui.curve_points[0].temp_c, 60);
+        assert_eq!(ui.settings.cpu_curve[0].temp_c, 60);
+    }
+
+    #[test]
+    fn custom_mode_action_enables_curve_and_opens_editor() {
+        let mut ui = Ui::new(AppSettings::default(), false);
+        ui.width = 1000.0;
+        ui.height = 700.0;
+        let actions = ui.run_action(Action::OpenCustomCurve);
+        assert_eq!(ui.page, Page::Curve);
+        assert!(ui.curve_enabled);
+        assert!(ui.settings.curve_enabled);
+        assert!(ui.settings.cpu_curve.len() >= 2);
+        assert!(matches!(actions[0], Action::OpenCustomCurve));
+        assert!(actions
+            .iter()
+            .any(|a| matches!(a, Action::SettingsLive(_))));
     }
 }
