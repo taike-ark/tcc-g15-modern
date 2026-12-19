@@ -43,6 +43,7 @@ Dell G15 的现代热控工具。托盘常驻、1 Hz 采样，通过 ACPI-WMI �
 - [性能记录](rust/docs/03-performance.md)
 - [验证记录](rust/docs/05-verification.md)
 - [v3.0.1 发布说明](rust/docs/RELEASE_NOTES-v3.0.1.md)
+- [项目交接总结（含全部编号文档摘要）](docs/24-项目交接总结.md)
 
 ## 构建与运行
 
