@@ -776,7 +776,9 @@ impl Host {
     }
 
     pub fn save_geometry(&mut self) {
-        if self.ui.maximized {
+        // Ask the window itself rather than trusting the cached UI flag: WM_MOVE
+        // can arrive for the maximize transition before WM_SIZE updates it.
+        if self.ui.maximized || unsafe { tccg15_win::ffi::IsZoomed(self.hwnd) } != 0 {
             return;
         }
         // A minimized window is parked at the iconic position (-32000-ish, or
@@ -1302,7 +1304,12 @@ impl Host {
                 if w == 0 {
                     return unsafe { tccg15_win::ffi::DefWindowProcW(self.hwnd, msg, w, l) };
                 }
+                let params = l as *mut NCCALCSIZE_PARAMS;
+                if params.is_null() {
+                    return 0;
+                }
                 if unsafe { tccg15_win::ffi::IsZoomed(self.hwnd) } != 0 {
+                    let proposed = unsafe { (*params).rgrc[0] };
                     let monitor = unsafe {
                         tccg15_win::ffi::MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST)
                     };
@@ -1310,9 +1317,17 @@ impl Host {
                         cbSize: core::mem::size_of::<MONITORINFO>() as u32,
                         ..Default::default()
                     };
-                    unsafe { tccg15_win::ffi::GetMonitorInfoW(monitor, &mut info) };
-                    let params = l as *mut NCCALCSIZE_PARAMS;
-                    if !params.is_null() {
+                    if unsafe { tccg15_win::ffi::GetMonitorInfoW(monitor, &mut info) } != 0
+                        && covers_work_area(proposed, info.rcWork)
+                    {
+                        // Use the work area for a really maximized window (also
+                        // compensates a taskbar on a non-bottom edge). Do NOT do
+                        // this just because IsZoomed is still set: while the user
+                        // drags the top border of a maximized window to restore
+                        // it, Windows can ask for the restored rectangle while
+                        // the window is still reported as zoomed. Overriding the
+                        // client rect with the work area then puts the top of the
+                        // UI outside the window (half the interface disappears).
                         unsafe { (*params).rgrc[0] = info.rcWork };
                     }
                 }
@@ -1359,6 +1374,30 @@ impl Host {
                             x: (960.0 * dpi) as i32,
                             y: (640.0 * dpi) as i32,
                         };
+                    }
+                    // Pin the MAXIMIZED WINDOW RECT to the work area explicitly.
+                    // The default maximized rect of a WS_THICKFRAME window is the
+                    // monitor grown by the invisible resize border. Our borderless
+                    // client fills the whole window rect, so that overhang puts
+                    // content past the screen edges; worse, when the top border of
+                    // the maximized window is dragged, Windows un-maximizes into
+                    // that oversized rect, leaving a partly off-screen window whose
+                    // top/left UI is clipped away. With an explicit work-area max
+                    // rect, both the maximized window and the drag-restored one
+                    // stay inside the visible work area.
+                    let monitor = unsafe {
+                        tccg15_win::ffi::MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST)
+                    };
+                    let mut mi = MONITORINFO {
+                        cbSize: core::mem::size_of::<MONITORINFO>() as u32,
+                        ..Default::default()
+                    };
+                    if unsafe { tccg15_win::ffi::GetMonitorInfoW(monitor, &mut mi) } != 0 {
+                        let (pos, size) = maximized_bounds(mi.rcMonitor, mi.rcWork);
+                        unsafe {
+                            (*info).ptMaxPosition = pos;
+                            (*info).ptMaxSize = size;
+                        }
                     }
                 }
                 0
@@ -1441,6 +1480,31 @@ fn plausible_geometry(left: i32, top: i32, width: i32, height: i32) -> bool {
         && (200..=10_000).contains(&height)
 }
 
+/// True when `proposed` (a proposed window rectangle, screen coordinates)
+/// really occupies the whole work area — i.e. the window is maximized and not
+/// in the middle of being restored/resized.
+fn covers_work_area(proposed: RECT, work: RECT) -> bool {
+    proposed.left <= work.left
+        && proposed.top <= work.top
+        && proposed.right >= work.right
+        && proposed.bottom >= work.bottom
+}
+
+/// (ptMaxPosition, ptMaxSize) for WM_GETMINMAXINFO: the maximized window
+/// rectangle is the monitor's work area (position relative to the monitor).
+fn maximized_bounds(monitor: RECT, work: RECT) -> (POINT, POINT) {
+    (
+        POINT {
+            x: work.left - monitor.left,
+            y: work.top - monitor.top,
+        },
+        POINT {
+            x: work.width(),
+            y: work.height(),
+        },
+    )
+}
+
 fn fmt_temp(t: Option<i32>) -> String {
     t.map(|v| v.to_string()).unwrap_or_else(|| "--".into())
 }
@@ -1455,7 +1519,35 @@ fn _unused(_: ChannelHealth) {}
 
 #[cfg(test)]
 mod geometry_tests {
-    use super::plausible_geometry;
+    use super::{covers_work_area, maximized_bounds, plausible_geometry, RECT};
+
+    #[test]
+    fn only_snaps_client_to_work_area_when_the_proposed_rect_really_covers_it() {
+        let work = RECT::new(0, 0, 1920, 1020);
+        // Maximized outer rect with the invisible resize-border overhang.
+        assert!(covers_work_area(RECT::new(-8, -8, 1928, 1088), work));
+        // The plain work-area rect (what the pinned maximized rect is) counts.
+        assert!(covers_work_area(work, work));
+        // Restored/normal proposals are smaller: never override the client
+        // rect there (this is the drag-top-border-from-maximized transition).
+        assert!(!covers_work_area(RECT::new(360, 110, 1560, 910), work));
+        assert!(!covers_work_area(RECT::new(0, 200, 1920, 1020), work));
+        assert!(!covers_work_area(RECT::new(0, 0, 1920, 800), work));
+        assert!(!covers_work_area(RECT::new(0, 0, 1000, 1020), work));
+    }
+
+    #[test]
+    fn maximized_bounds_pin_the_window_rect_to_the_work_area() {
+        let monitor = RECT::new(-1920, 0, 0, 1080);
+        let (pos, size) = maximized_bounds(monitor, RECT::new(-1920, 0, 0, 1040));
+        assert_eq!((pos.x, pos.y), (0, 0));
+        assert_eq!((size.x, size.y), (1920, 1040));
+        // A top taskbar: the work area starts 40 px below the monitor top.
+        let monitor = RECT::new(0, 0, 1920, 1080);
+        let (pos, size) = maximized_bounds(monitor, RECT::new(0, 40, 1920, 1080));
+        assert_eq!((pos.x, pos.y), (0, 40));
+        assert_eq!((size.x, size.y), (1920, 1040));
+    }
 
     #[test]
     fn rejects_iconic_and_collapsed_window_rectangles() {
