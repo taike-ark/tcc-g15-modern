@@ -4,7 +4,7 @@ version = 3
 
 [[package]]
 name = "tccg15-app"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "tccg15-core",
  "tccg15-hw",
@@ -13,11 +13,11 @@ dependencies = [
 
 [[package]]
 name = "tccg15-core"
-version = "3.1.0"
+version = "3.1.1"
 
 [[package]]
 name = "tccg15-host"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "tccg15-app",
  "tccg15-core",
@@ -28,7 +28,7 @@ dependencies = [
 
 [[package]]
 name = "tccg15-hw"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "tccg15-core",
  "tccg15-win",
@@ -36,7 +36,7 @@ dependencies = [
 
 [[package]]
 name = "tccg15-ui"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "tccg15-core",
  "tccg15-win",
@@ -44,4 +44,4 @@ dependencies = [
 
 [[package]]
 name = "tccg15-win"
-version = "3.1.0"
+version = "3.1.1"

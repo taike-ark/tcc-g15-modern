@@ -1,4 +1,4 @@
-# TCC-G15 Modern · Rust v3.1.0
+# TCC-G15 Modern · Rust v3.1.1
 
 零第三方 crate、单 exe、原生 Direct2D 的 Dell G15 风扇/温度控制工具。
 与 C# 版并存：使用独立互斥体（`Local\TccG15Modern.Rust.Instance`）和独立数据目录
@@ -16,7 +16,7 @@
 
 ## 安装版（推荐）
 
-运行 `TCC-G15-Modern-Rust-Setup-3.1.0.exe`。这是**按用户安装**（`%LOCALAPPDATA%\Programs\TCC-G15 Modern Rust`），
+运行 `TCC-G15-Modern-Rust-Setup-3.1.1.exe`。这是**按用户安装**（`%LOCALAPPDATA%\Programs\TCC-G15 Modern Rust`），
 不会覆盖或卸载 C# 主项目，也不需要管理员权限。安装器：
 
 - 使用主项目的 `app.ico`（安装器、开始菜单/桌面快捷方式、exe 图标一致）；
